@@ -1,0 +1,287 @@
+openapi: 3.1.0
+info:
+  title: Composer Sentinel GitHub REST Contracts
+  version: 0.1.0
+servers:
+  - url: https://api.github.com
+paths:
+  /repos/{owner}/{repo}/pulls:
+    get:
+      summary: List open pull requests for Sentinel filtering
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [open]
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            default: 100
+      responses:
+        '200':
+          description: Pull requests returned
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PullRequest'
+  /repos/{owner}/{repo}/pulls/{pull_number}:
+    patch:
+      summary: Update existing durable security PR
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: pull_number
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                body:
+                  type: string
+                draft:
+                  type: boolean
+      responses:
+        '200':
+          description: PR updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequest'
+  /repos/{owner}/{repo}/pulls:
+    post:
+      summary: Create durable security pull request
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, head, base, body, draft]
+              properties:
+                title:
+                  type: string
+                head:
+                  type: string
+                base:
+                  type: string
+                body:
+                  type: string
+                draft:
+                  type: boolean
+      responses:
+        '201':
+          description: PR created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullRequest'
+  /repos/{owner}/{repo}/issues/{issue_number}/labels:
+    post:
+      summary: Synchronize labels on durable PR issue view
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: issue_number
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                labels:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Labels updated
+  /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers:
+    post:
+      summary: Request reviewers per policy
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: pull_number
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reviewers:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '201':
+          description: Reviewers requested
+  /repos/{owner}/{repo}/issues:
+    post:
+      summary: Create or update consolidated unknown-severity / runtime breach issue
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                body:
+                  type: string
+                labels:
+                  type: array
+                  items:
+                    type: string
+                assignees:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '201':
+          description: Issue created
+  /repos/{owner}/{repo}/issues/{issue_number}:
+    patch:
+      summary: Append updates to consolidated issue
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: issue_number
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body:
+                  type: string
+      responses:
+        '200':
+          description: Issue updated
+  /repos/{owner}/{repo}/commits/{ref}/status:
+    get:
+      summary: Retrieve combined status for auto-merge gate
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Combined status returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CombinedStatus'
+  /repos/{owner}/{repo}/pulls/{pull_number}/merge:
+    put:
+      summary: Merge Sentinel PR when checks succeed
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: pull_number
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                merge_method:
+                  type: string
+                  enum: [merge, squash, rebase]
+      responses:
+        '200':
+          description: Merge succeeded
+        '405':
+          description: Merge blocked by protections
+components:
+  parameters:
+    Owner:
+      name: owner
+      in: path
+      required: true
+      schema:
+        type: string
+    Repo:
+      name: repo
+      in: path
+      required: true
+      schema:
+        type: string
+  schemas:
+    PullRequest:
+      type: object
+      properties:
+        number:
+          type: integer
+        head:
+          type: object
+          properties:
+            ref:
+              type: string
+        base:
+          type: object
+          properties:
+            ref:
+              type: string
+        draft:
+          type: boolean
+    CombinedStatus:
+      type: object
+      properties:
+        state:
+          type: string
+          enum: [success, failure, pending]

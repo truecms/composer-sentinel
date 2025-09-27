@@ -86,5 +86,6 @@ Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` a
 3. Ratification occurs once maintainers approve and merge the PR updating this file; Last Amended reflects the merge date.
 4. Compliance reviews run at least once per quarter and before each tagged release; findings MUST be logged in the durable PR or an issue.
 5. All dependent templates and runtime guidance MUST be updated within the same PR as the constitution change.
+6. Never change `docs/composer-sentinel-spec-v3.md` file unless explicitly asked by the user.
 
 **Version**: 1.0.0 | **Ratified**: 2025-09-27 | **Last Amended**: 2025-09-27

@@ -4,7 +4,7 @@
 Ensure Composer Sentinel consolidates advisories lacking severity into a maintained GitHub issue aligned with constitution principles.
 
 ## Issue Metadata
-- **Title**: `composer-sentinel: advisories with unknown severity`
+- **Title**: `composer-sentinel: advisories with unknown severity - <Replace with Package Name>`
 - **Labels**: `security`, `priority: high`, `composer-sentinel:unknown-severity`
 - **Assignees**: Configurable array from policy; default empty
 - **State**: MUST remain open while unresolved items exist
