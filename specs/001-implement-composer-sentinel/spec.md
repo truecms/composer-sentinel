@@ -1,0 +1,113 @@
+# Feature Specification: Composer Sentinel Security Automation
+
+**Feature Branch**: `001-implement-composer-sentinel`  
+**Created**: 2025-09-27  
+**Status**: Draft  
+**Input**: User description: "Implement Composer Sentinel GitHub Action as described in docs/composer-sentinel-spec-v3.md"
+
+## Execution Flow (main)
+```
+1. Review docs/composer-sentinel-spec-v3.md to understand the end-to-end Composer Sentinel experience.
+2. Confirm the request remains security-only; if broader scope appears, ERROR "Constitution breach: Sentinel handles security advisories only".
+3. Capture unknowns or policy decisions as [NEEDS CLARIFICATION: question].
+4. Define user scenarios that show scheduled runs, durable PR behaviour, and stakeholder visibility.
+5. Translate scenarios into testable Functional Requirements covering policy, observability, and governance expectations.
+6. Identify key entities (policy file, durable PR, escalation issue) and describe their responsibilities.
+7. Run Review Checklist; if ambiguities remain, WARN "Spec has uncertainties".
+8. Return SUCCESS when the specification is ready for planning.
+```
+
+---
+
+## ⚡ Quick Guidelines
+- ✅ Keep scope to security advisories or abandoned Composer packages; reject requests that widen beyond security fixes.
+- ✅ Focus on business outcomes: predictable security remediation, durable PR workflow, policy traceability, and audit-ready reporting.
+- ✅ Document how Sentinel keeps pipelines green while highlighting human follow-up items.
+- 🔎 Capture logging, issue, and reporting expectations that support observability reviews.
+- ❌ Avoid implementation details (languages, scripts, API calls).
+- 👥 Written for security program owners, platform leads, and reviewers.
+
+### Section Requirements
+- **Mandatory sections**: Must be completed for every feature
+- **Optional sections**: Include only when relevant to the feature
+- When a section doesn't apply, remove it entirely (don't leave as "N/A")
+
+### For AI Generation
+When creating this spec from a user prompt:
+1. **Mark all ambiguities**: Use [NEEDS CLARIFICATION: specific question] for any assumption you'd need to make
+2. **Don't guess**: If the prompt doesn't specify something (e.g., escalation owner), mark it
+3. **Think like a tester**: Every vague requirement should fail the "testable and unambiguous" checklist item
+4. **Common underspecified areas**:
+   - Policy defaults vs. tenant overrides
+   - Branch protection expectations
+   - Reporting cadence for unknown severity issues
+   - Auto-merge safeguards and rollback strategy
+   - Logging retention and auditability requirements
+
+---
+
+## User Scenarios & Testing *(mandatory)*
+
+### Primary User Story
+A DevSecOps engineer configures Composer Sentinel so their PHP repositories receive automated, security-only dependency updates through a single durable pull request that stays aligned with production while keeping CI green and stakeholders informed.
+
+### Acceptance Scenarios
+1. **Given** a repository with outstanding security advisories, **When** Sentinel runs on schedule, **Then** it updates the durable security PR with only the necessary lockfile changes, documents skipped items with policy references, and leaves CI green while flagging next steps.
+2. **Given** a scheduled run encounters advisories with unknown severity, **When** Sentinel finishes, **Then** it creates or updates the consolidated escalation issue, annotates the durable PR, and includes remediation guidance without failing the workflow.
+
+### Edge Cases
+- Sentinel runs when no advisories or abandoned packages exist.
+- A policy exclusion prevents updating a vulnerable package while a human justification is required.
+- Branch protections or merge conflicts block the durable PR from updating.
+- Renovate or another automation tool is already operating in the repository.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+- **FR-001**: The system MUST run scheduled Composer audits and apply only vulnerability or abandoned-package remediations that satisfy the configured policy.
+- **FR-002**: The system MUST maintain a single durable security pull request, keeping it rebased with the production branch before committing dependency updates.
+- **FR-003**: The system MUST validate `.github/composer-sentinel.yml` against the published schema and reject runs with invalid or unsupported configuration keys.
+- **FR-004**: The system MUST publish structured summaries (resolved, outstanding, skipped advisories) in both the durable PR body and action logs for auditability.
+- **FR-005**: The system MUST keep workflows green by surfacing actionable warnings instead of failing when blockers (policy conflicts, merge issues, rate limits) arise.
+- **FR-006**: The system MUST create or update a consolidated unknown-severity issue with the prescribed labels, assignees, and run metadata.
+- **FR-007**: The system MUST offer an optional auto-merge entrypoint that merges the durable PR only when required checks pass and branch protection allows it.
+- **FR-008**: The system MUST support an optional self-update mode that keeps consumer workflows pinned to an approved major version of Composer Sentinel.
+
+### Key Entities *(include if feature involves data)*
+- **Durable Security Pull Request**: A single, continuously updated PR (branch prefix `security/…`) that contains Composer lockfile changes, run summaries, and policy decisions.
+- **Composer Sentinel Policy File**: Repository-level YAML configuration that sets update strategy, exclusions, unknown-severity handling, Renovate guard mode, sync behaviour, and self-update preferences.
+- **Unknown Severity Escalation Issue**: A consolidated GitHub issue that tracks advisories lacking severity data, including timestamps, impacted packages, and required follow-up owners.
+- **Automation Workflows**: Scheduled `sentinel` and `automerge` actions that enforce security-only updates, maintain branch hygiene, and merge approved changes.
+
+---
+
+## Review & Acceptance Checklist
+*GATE: Automated checks run during main() execution*
+
+### Content Quality
+- [ ] No implementation details (languages, frameworks, APIs)
+- [ ] Focused on user value and business needs
+- [ ] Written for non-technical stakeholders
+- [ ] All mandatory sections completed
+
+### Requirement Completeness
+- [ ] No [NEEDS CLARIFICATION] markers remain
+- [ ] Requirements are testable and unambiguous  
+- [ ] Success criteria are measurable
+- [ ] Scope is clearly bounded
+- [ ] Dependencies and assumptions identified
+
+---
+
+## Execution Status
+*Updated by main() during processing*
+
+- [ ] User description parsed
+- [ ] Key concepts extracted
+- [ ] Ambiguities marked
+- [ ] User scenarios defined
+- [ ] Requirements generated
+- [ ] Entities identified
+- [ ] Review checklist passed
+
+---

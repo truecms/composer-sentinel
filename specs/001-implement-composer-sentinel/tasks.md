@@ -1,0 +1,61 @@
+# Tasks: Composer Sentinel Security Automation
+
+**Input**: Plan, research, data model, contracts, quickstart located in `/Users/ivan/websites/sites/composer-sentinel/specs/001-implement-composer-sentinel/`
+**Prerequisites**: plan.md, research.md, data-model.md, contracts/, quickstart.md
+
+## Execution Flow (main)
+1. Load plan.md and supporting docs to confirm scope and constitutional gates.
+2. Enforce security-only policy: flag any request outside Composer advisories or abandoned packages.
+3. Generate dependency-ordered tasks (tests before implementation, single durable PR flow, schema alignment, observability). 
+4. Validate that each task references exact file paths and can execute independently. 
+5. Provide parallel execution guidance for `[P]` tasks touching disjoint files.
+6. Output numbered tasks (T###) below.
+
+## Tasks
+- **T001** Configure Docker base image and install required tooling in `Dockerfile` (Composer ≥ 2.8.0, git, jq 1.6, yq 4.x, Python 3.11) to satisfy setup prerequisites.
+- **T002** Define GitHub Action metadata for the sentinel entrypoint in `actions/sentinel/action.yml`, ensuring it builds the Docker image and passes `sentinel` to `entrypoint.sh`.
+- **T003** Define GitHub Action metadata for the automerge entrypoint in `actions/automerge/action.yml`, wiring inputs and secrets for merge execution.
+- **T004** Implement command dispatcher in `entrypoint.sh` that routes `sentinel` and `automerge` arguments to dedicated scripts with strict error handling.
+- **T005 [P]** Author failing contract test `/.tests/contract/test_sentinel_run_contract.bats` that validates `/runs/sentinel` OpenAPI schema responses and ensures security-only operations.
+- **T006 [P]** Author failing contract test `/.tests/contract/test_automerge_action.bats` covering `/runs/automerge` responses for merged, skipped, and blocked outcomes.
+- **T007 [P]** Author failing contract test `/.tests/contract/test_unknown_severity_issue.py` that verifies issue metadata, labels, and append-only body format.
+- **T008 [P]** Create integration test `/.tests/integration/test_durable_pr_flow.py` simulating a vulnerable repo to assert durable PR updates, rebase-from-production, and structured PR body tables.
+- **T009 [P]** Create integration test `/.tests/integration/test_unknown_severity_escalation.py` validating consolidated issue creation/update without failing the workflow.
+- **T010 [P]** Create integration test `/.tests/integration/test_policy_exclusion_documentation.py` ensuring skipped advisories are justified per `.github/composer-sentinel.yml`.
+- **T011 [P]** Create integration test `/.tests/integration/test_renovate_guard.py` asserting warn/block behaviour when Renovate signals are detected.
+- **T012** Implement sentinel run orchestration in `src/sentinel.sh` (arg parsing, composer audit invocation, durable PR setup) to satisfy contract and integration tests.
+- **T013** Add composer audit parsing, policy enforcement, and rollback safeguards in `src/sentinel.sh`, ensuring security-only updates and zero-exit warnings.
+- **T014** Implement production branch rebase/sync logic in `src/sentinel.sh` prior to lockfile writes, logging conflicts with actionable guidance.
+- **T015** Render structured run summaries and advisory tables in `src/render_pr.py`, appending context without overwriting history.
+- **T016** Manage consolidated unknown-severity issue lifecycle in `src/null_severity_issue.sh` (create/update/close per policy), including GitHub API interactions.
+- **T017** Implement policy validation CLI in `src/validate_policy.py` and update `schemas/policy.schema.json` to enforce strict configuration.
+- **T018** Implement Renovate guard detection and messaging in `src/renovate_guard.sh`, integrating with sentinel flow to warn or exit cleanly.
+- **T019** Implement auto-merge workflow logic in `src/automerge.sh`, honouring required checks and merge policies.
+- **T020** Implement self-update capability in `src/self_update.py` to update consumer workflows while respecting major pinning.
+- **T021** Update `templates/pr_body.md.tmpl` to include structured sections for resolved, skipped, and unknown advisories with append-only behaviour.
+- **T022** Ensure GitHub client utilities in `src/render_pr.py`/`src/null_severity_issue.sh` handle pagination, retries, and rate limits per observability requirements.
+- **T023 [P]** Add unit tests for logging and GitHub annotation formatting in `/.tests/unit/test_logging.py`.
+- **T024 [P]** Add unit tests for policy validation edge cases in `/.tests/unit/test_policy_validator.py`.
+- **T025** Add performance regression script `/.tests/perf/test_large_lockfile.sh` simulating large composer.lock updates to ensure run completes within 10 minutes.
+- **T026 [P]** Update `docs/composer-sentinel-spec-v3.md` and `/Users/ivan/websites/sites/composer-sentinel/specs/001-implement-composer-sentinel/quickstart.md` with any behavioural deltas discovered during implementation.
+- **T027** Final verification task: run full Sentinel + Automerge workflows in a dry-run environment, confirm integration tests pass, and document outcomes in the durable PR description.
+
+## Dependencies
+- Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).
+- T012 → T013 → T014 share `src/sentinel.sh` and must execute sequentially.
+- T015 depends on T012–T014 outputs before rendering summaries.
+- T016 depends on T012, T015 for issue context.
+- T017 must precede template updates (T021) and downstream tasks using schema validation.
+- T018 depends on T012; T019 depends on durable PR readiness (T012–T015).
+- T020 depends on policy validation (T017) and durable PR flow (T012).
+- T022 requires preceding GitHub interactions from T015–T019.
+- Polish tasks (T023–T027) run after core implementation.
+
+## Parallel Execution Example
+```
+/specify run --task T005
+/specify run --task T006
+/specify run --task T007
+/specify run --task T008
+```
+These `[P]` tasks touch distinct test files and can run concurrently before implementation begins.

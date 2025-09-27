@@ -1,0 +1,69 @@
+openapi: 3.0.3
+info:
+  title: Composer Sentinel Automerge Action Contract
+  version: 0.1.0
+paths:
+  /runs/automerge:
+    post:
+      summary: Merge durable security PR when checks succeed and policy allows
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo, run_id, pr_number, merge_method]
+              properties:
+                repo:
+                  type: string
+                run_id:
+                  type: string
+                pr_number:
+                  type: integer
+                merge_method:
+                  type: string
+                  enum: [merge, squash, rebase]
+                required_checks:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: Durable PR merged successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result]
+                properties:
+                  result:
+                    type: string
+                    enum: [merged]
+                  merge_sha:
+                    type: string
+        "202":
+          description: Merge skipped because checks pending or branch protection blocks.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result, reason]
+                properties:
+                  result:
+                    type: string
+                    enum: [skipped]
+                  reason:
+                    type: string
+        "409":
+          description: Merge blocked by policy or manual review requirement.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result, reason]
+                properties:
+                  result:
+                    type: string
+                    enum: [blocked]
+                  reason:
+                    type: string

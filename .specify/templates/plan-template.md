@@ -47,7 +47,16 @@
 ## Constitution Check
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
-[Gates determined based on constitution file]
+- [ ] Security-Only Remediation: Plan limits Composer changes to advisories or abandoned packages and documents
+      exclusions in the durable PR with policy references.
+- [ ] Durable Security PR Flow: Plan keeps all work on the durable security PR branch and rebases from the
+      production branch before applying updates.
+- [ ] Policy Traceability: Plan updates `.github/composer-sentinel.yml`, the schema, and related documentation
+      together and records policy decisions in generated outputs.
+- [ ] Always-Green Automation: Plan maintains zero-exit workflows by mapping blockers to warnings and recovery
+      steps instead of failing CI.
+- [ ] Auditable Observability: Plan schedules updates to logging, PR bodies, and issues so security posture stays
+      reviewable without rerunning Sentinel.
 
 ## Project Structure
 
@@ -216,4 +225,4 @@ directories captured above]
 - [ ] Complexity deviations documented
 
 ---
-*Based on Constitution v2.1.1 - See `/memory/constitution.md`*
+*Based on Constitution v1.0.0 - See `/memory/constitution.md`*

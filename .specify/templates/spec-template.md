@@ -11,26 +11,31 @@
    → If empty: ERROR "No feature description provided"
 2. Extract key concepts from description
    → Identify: actors, actions, data, constraints
-3. For each unclear aspect:
+3. Verify request aligns with security-only Composer updates
+   → If broader scope detected: ERROR "Constitution breach: Sentinel handles security advisories only"
+4. For each unclear aspect:
    → Mark with [NEEDS CLARIFICATION: specific question]
-4. Fill User Scenarios & Testing section
+5. Fill User Scenarios & Testing section
    → If no clear user flow: ERROR "Cannot determine user scenarios"
-5. Generate Functional Requirements
+6. Generate Functional Requirements
    → Each requirement must be testable
    → Mark ambiguous requirements
-6. Identify Key Entities (if data involved)
-7. Run Review Checklist
+7. Identify Key Entities (if data involved)
+8. Run Review Checklist
    → If any [NEEDS CLARIFICATION]: WARN "Spec has uncertainties"
    → If implementation details found: ERROR "Remove tech details"
-8. Return: SUCCESS (spec ready for planning)
+9. Return: SUCCESS (spec ready for planning)
 ```
 
 ---
 
 ## ⚡ Quick Guidelines
-- ✅ Focus on WHAT users need and WHY
-- ❌ Avoid HOW to implement (no tech stack, APIs, code structure)
-- 👥 Written for business stakeholders, not developers
+- ✅ Keep scope to security advisories or abandoned Composer packages; reject requests that widen beyond security fixes.
+- ✅ Focus on WHAT users need and WHY.
+- ✅ Document durable security PR expectations and policy impacts so traceability stays intact.
+- 🔎 Capture logging, issue, and reporting expectations that support observability reviews.
+- ❌ Avoid HOW to implement (no tech stack, APIs, code structure).
+- 👥 Written for business stakeholders, not developers.
 
 ### Section Requirements
 - **Mandatory sections**: Must be completed for every feature

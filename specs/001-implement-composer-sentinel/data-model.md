@@ -1,0 +1,119 @@
+# Data Model: Composer Sentinel Security Automation
+
+## Entity: SentinelRun
+- **Purpose**: Represents a single execution of the `sentinel` entrypoint.
+- **Fields**:
+  - `run_id` (string, GitHub run identifier)
+  - `timestamp` (ISO-8601)
+  - `composer_version` (semver, MUST be ≥ 2.8.0)
+  - `policy_hash` (SHA256 of `.github/composer-sentinel.yml`)
+  - `advisories_resolved` (array<AdvisoryResolution>)
+  - `advisories_skipped` (array<SkippedAdvisory>)
+  - `unknown_severity` (array<UnknownSeverityItem>)
+  - `warnings` (array<string> actionable guidance)
+  - `status` (enum: `updated-pr`, `no-changes`, `blocked`)
+- **Relationships**:
+  - Links to `DurableSecurityPullRequest` (one-to-one per run)
+  - Links to `UnknownSeverityIssue` (optional, updates existing issue)
+
+## Entity: DurableSecurityPullRequest
+- **Purpose**: The long-lived branch and PR holding security updates.
+- **Fields**:
+  - `branch_name` (string, prefix `security/`)
+  - `base_branch` (string, typically `main` or production branch)
+  - `head_sha` (git SHA)
+  - `pr_number` (integer)
+  - `run_history` (ordered list of SentinelRun references)
+  - `sync_strategy` (enum: `rebase`, `merge`)
+  - `status_checks_required` (array<string>)
+  - `annotations` (array<Annotation>)
+- **Relationships**:
+  - Receives updates from `SentinelRun`
+  - Consumed by `AutomergeWorkflow`
+
+## Entity: AdvisoryResolution
+- **Purpose**: Captures details for each resolved vulnerability.
+- **Fields**:
+  - `package` (string vendor/name)
+  - `current_version` (string)
+  - `target_version` (string)
+  - `advisory_id` (string, GHSA or CVE)
+  - `severity` (enum: `low`, `medium`, `high`, `critical`, `unknown`)
+  - `resolution_type` (enum: `update`, `policy-excluded`, `blocked`)
+  - `notes` (string)
+
+## Entity: SkippedAdvisory
+- **Purpose**: Tracks vulnerabilities left unresolved due to policy exclusions or blockers.
+- **Fields**:
+  - `package` (string)
+  - `advisory_id` (string)
+  - `reason` (enum: `policy-exclusion`, `dependency-conflict`, `unsupported-update`)
+  - `justification` (string, derived from policy comments or run analysis)
+
+## Entity: UnknownSeverityItem
+- **Purpose**: Details advisories with `severity: null`.
+- **Fields**:
+  - `package` (string)
+  - `advisory_id` (string)
+  - `introduced` (string version)
+  - `recommended_fix` (string version or `manual`)
+  - `issue_comment_url` (string)
+  - `acknowledged_by` (optional string)
+
+## Entity: ComposerSentinelPolicy
+- **Purpose**: Configuration YAML controlling Sentinel behaviour.
+- **Fields**:
+  - `mode.strategy` (enum: `require`, `update`, `lock-only`)
+  - `mode.max_bump` (enum: `patch`, `minor`, `major`)
+  - `mode.include_dev` (bool)
+  - `mode.min_severity` (enum)
+  - `mode.abandoned` (enum: `ignore`, `report`, `fail`)
+  - `filters.exclude_packages` (array<string>)
+  - `filters.only_packages` (array<string>)
+  - `pr.branch_prefix` (string)
+  - `merge_policy.allow_auto_merge` (bool)
+  - `self_update.enabled` (bool)
+  - `unknown_severity.create_issue` (bool)
+  - `renovate_guard.mode` (enum: `off`, `warn`, `block`)
+  - `sync.enable` (bool)
+  - `sync.mode` (enum: `rebase`, `merge`)
+- **Relationships**:
+  - Referenced by `SentinelRun` for decisions
+  - Versioned alongside `policy.schema.json`
+
+## Entity: UnknownSeverityIssue
+- **Purpose**: Consolidated GitHub issue for advisories missing severity.
+- **Fields**:
+  - `issue_number` (integer)
+  - `title` (string)
+  - `labels` (array<string> includes `security`, `priority: high`, `composer-sentinel:unknown-severity`)
+  - `assignees` (array<string>)
+  - `last_updated_run_id` (string)
+  - `items` (array<UnknownSeverityItem>)
+
+## Entity: AutomergeWorkflow
+- **Purpose**: Scheduled workflow that merges the durable PR when safe.
+- **Fields**:
+  - `workflow_run_id` (string)
+  - `required_checks` (array<string>)
+  - `merge_method` (enum: `merge`, `squash`, `rebase`)
+  - `auto_merge_enabled` (bool)
+  - `result` (enum: `merged`, `skipped`, `blocked`)
+- **Relationships**:
+  - Depends on `DurableSecurityPullRequest`
+  - Reacts to `SentinelRun` outputs
+
+## Entity: SelfUpdateTask
+- **Purpose**: Keeps consumer workflows pinned to approved major tag.
+- **Fields**:
+  - `target_version` (semver tag)
+  - `branch_prefix` (string `security/update-action/`)
+  - `workflow_glob` (string)
+  - `merge_policy` (object mirroring policy schema)
+  - `last_attempted` (timestamp)
+  - `status` (enum: `not-configured`, `pending`, `updated`)
+
+## Relationships Overview
+- `SentinelRun` updates `DurableSecurityPullRequest`, `UnknownSeverityIssue`, and influences `AutomergeWorkflow` readiness.
+- `ComposerSentinelPolicy` informs behaviour of all operational entities; schema updates must occur in lockstep with code.
+- `SelfUpdateTask` and `AutomergeWorkflow` operate on separate branches but share the same release automation.

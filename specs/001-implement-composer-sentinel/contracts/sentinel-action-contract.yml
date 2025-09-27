@@ -1,0 +1,147 @@
+openapi: 3.0.3
+info:
+  title: Composer Sentinel Action Contract
+  version: 0.1.0
+paths:
+  /runs/sentinel:
+    post:
+      summary: Execute scheduled security-only Composer remediation run
+      description: |
+        Invoked by GitHub Actions `uses: truecms/composer-sentinel/actions/sentinel@v1`.
+        Accepts repository configuration via environment and policy YAML on disk.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - repo
+                - run_id
+                - policy_path
+                - production_branch
+              properties:
+                repo:
+                  type: string
+                  description: "owner/name of target repo"
+                run_id:
+                  type: string
+                  description: "GitHub Actions run identifier"
+                policy_path:
+                  type: string
+                  description: "Path to .github/composer-sentinel.yml"
+                production_branch:
+                  type: string
+                  description: "Branch to sync before updates"
+                allow_self_update:
+                  type: boolean
+                  default: false
+                renovate_guard_mode:
+                  type: string
+                  enum: [off, warn, block]
+      responses:
+        "200":
+          description: Run completed successfully with structured outputs and zero exit.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - pr
+                  - summary
+                  - unknown_severity
+                  - warnings
+                properties:
+                  pr:
+                    type: object
+                    properties:
+                      number:
+                        type: integer
+                      branch:
+                        type: string
+                      status:
+                        type: string
+                        enum: [updated, unchanged]
+                  summary:
+                    $ref: '#/components/schemas/RunSummary'
+                  unknown_severity:
+                    $ref: '#/components/schemas/UnknownSeverityRollup'
+                  warnings:
+                    type: array
+                    items:
+                      type: string
+        "409":
+          description: No updates applied because merge conflict or policy exclusion requires human action.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunSummary'
+components:
+  schemas:
+    RunSummary:
+      type: object
+      required:
+        - resolved
+        - skipped
+        - annotations
+      properties:
+        resolved:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdvisoryResolution'
+        skipped:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkippedAdvisory'
+        annotations:
+          type: array
+          items:
+            type: string
+    AdvisoryResolution:
+      type: object
+      required: [package, advisory_id, from_version, to_version, severity]
+      properties:
+        package:
+          type: string
+        advisory_id:
+          type: string
+        from_version:
+          type: string
+        to_version:
+          type: string
+        severity:
+          type: string
+          enum: [low, medium, high, critical]
+        rationale:
+          type: string
+    SkippedAdvisory:
+      type: object
+      required: [package, advisory_id, reason]
+      properties:
+        package:
+          type: string
+        advisory_id:
+          type: string
+        reason:
+          type: string
+          enum: [policy-exclusion, dependency-conflict, unsupported-update]
+        justification:
+          type: string
+    UnknownSeverityRollup:
+      type: object
+      required: [issue_number, items]
+      properties:
+        issue_number:
+          type: integer
+        items:
+          type: array
+          items:
+            type: object
+            required: [package, advisory_id]
+            properties:
+              package:
+                type: string
+              advisory_id:
+                type: string
+              notes:
+                type: string

@@ -1,50 +1,90 @@
-# [PROJECT_NAME] Constitution
-<!-- Example: Spec Constitution, TaskFlow Constitution, etc. -->
+<!--
+Sync Impact Report
+Version change: template → 1.0.0
+Modified principles (old → new):
+- (new) I. Security-Only Remediation
+- (new) II. Durable Security PR Flow
+- (new) III. Policy Traceability
+- (new) IV. Always-Green Automation
+- (new) V. Auditable Observability
+Added sections:
+- Core Principles (fully populated)
+- Operational Constraints
+- Development Workflow & Quality Gates
+- Governance
+Removed sections: None
+Templates requiring updates:
+- ✅ .specify/templates/plan-template.md
+- ✅ .specify/templates/spec-template.md
+- ✅ .specify/templates/tasks-template.md
+Follow-up TODOs: None
+-->
+# Composer Sentinel Constitution
 
 ## Core Principles
 
-### [PRINCIPLE_1_NAME]
-<!-- Example: I. Library-First -->
-[PRINCIPLE_1_DESCRIPTION]
-<!-- Example: Every feature starts as a standalone library; Libraries must be self-contained, independently testable, documented; Clear purpose required - no organizational-only libraries -->
+### I. Security-Only Remediation
+- MUST limit automated Composer changes to vulnerabilities reported by `composer audit` or abandoned-package signals that can be resolved automatically.
+- MUST surface any policy exclusion that leaves a vulnerability unpatched in the PR body with a justification sourced from `.github/composer-sentinel.yml`.
+- MUST create or update the consolidated "unknown severity" issue before treating advisories with `severity: null` as handled.
 
-### [PRINCIPLE_2_NAME]
-<!-- Example: II. CLI Interface -->
-[PRINCIPLE_2_DESCRIPTION]
-<!-- Example: Every library exposes functionality via CLI; Text in/out protocol: stdin/args → stdout, errors → stderr; Support JSON + human-readable formats -->
+Rationale: The project exists to remediate security risk without widening scope; every change must be defensible as a security intervention.
 
-### [PRINCIPLE_3_NAME]
-<!-- Example: III. Test-First (NON-NEGOTIABLE) -->
-[PRINCIPLE_3_DESCRIPTION]
-<!-- Example: TDD mandatory: Tests written → User approved → Tests fail → Then implement; Red-Green-Refactor cycle strictly enforced -->
+### II. Durable Security PR Flow
+- MUST operate through a single durable security PR branch that matches the configured prefix, reusing it when one already exists.
+- MUST rebase or merge from the configured production branch before modifying lockfiles so the security PR reflects deployable state.
+- MUST keep the default branch immutable; all Composer lockfile writes occur only on the durable PR branch.
 
-### [PRINCIPLE_4_NAME]
-<!-- Example: IV. Integration Testing -->
-[PRINCIPLE_4_DESCRIPTION]
-<!-- Example: Focus areas requiring integration tests: New library contract tests, Contract changes, Inter-service communication, Shared schemas -->
+Rationale: A single, continually updated PR keeps reviewers focused, preserves audit history, and prevents accidental direct pushes to protected branches.
 
-### [PRINCIPLE_5_NAME]
-<!-- Example: V. Observability, VI. Versioning & Breaking Changes, VII. Simplicity -->
-[PRINCIPLE_5_DESCRIPTION]
-<!-- Example: Text I/O ensures debuggability; Structured logging required; Or: MAJOR.MINOR.BUILD format; Or: Start simple, YAGNI principles -->
+### III. Policy Traceability
+- MUST treat `.github/composer-sentinel.yml` as the canonical policy, validating it against the repository schema before each run.
+- MUST document policy-driven decisions in machine-readable PR body sections, including advisories skipped, updated, or blocked.
+- MUST evolve the policy schema and reference documentation in the same pull request when behavior changes.
 
-## [SECTION_2_NAME]
-<!-- Example: Additional Constraints, Security Requirements, Performance Standards, etc. -->
+Rationale: Transparent linkage between automation, configuration, and documentation enables maintainers to audit and trust Sentinel actions.
 
-[SECTION_2_CONTENT]
-<!-- Example: Technology stack requirements, compliance standards, deployment policies, etc. -->
+### IV. Always-Green Automation
+- MUST exit workflows successfully, even when blockers occur, while emitting actionable warnings that describe required human follow-up.
+- MUST prevent partial updates by validating Composer operations before pushing and rolling back when integrity checks fail.
+- MUST log clear remediation guidance for blockers (e.g., merge conflicts, policy violations, rate limits) so on-call responders can act quickly.
 
-## [SECTION_3_NAME]
-<!-- Example: Development Workflow, Review Process, Quality Gates, etc. -->
+Rationale: Scheduled automation must never redline CI; instead it reports precise next actions while keeping pipelines unblocked.
 
-[SECTION_3_CONTENT]
-<!-- Example: Code review requirements, testing gates, deployment approval process, etc. -->
+### V. Auditable Observability
+- MUST emit structured logs summarizing resolved, outstanding, and skipped advisories in both stdout and the PR body.
+- MUST synchronize issue and PR metadata (labels, checklists, annotations) so security status is visible without re-running the action.
+- MUST preserve historical decisions by appending run summaries to the durable PR body rather than overwriting prior context.
+
+Rationale: Comprehensive, durable telemetry allows stakeholders to audit security posture without rerunning Composer Sentinel.
+
+## Operational Constraints
+
+Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` and `automerge` entrypoints. The project MUST maintain:
+
+- A single container image that serves both entrypoints, keeping release automation and caching simple.
+- Compatibility with GitHub-hosted Ubuntu runners and offline-approved runners by limiting network access to Composer registries and GitHub APIs.
+- A strict JSON schema under `schemas/` that fails fast when policy files change shape or include unsupported keys.
+- Documentation templates (PR body, issue body, policy comments) that remain self-explanatory and align with the current schema.
+- Composer version checks that enforce Composer ≥ 2.8.0 before attempting updates.
+
+## Development Workflow & Quality Gates
+
+- `/specs/[feature]/spec.md` MUST capture business intent without prescribing implementation, and every ambiguity MUST be marked before planning begins.
+- `/specs/[feature]/plan.md` MUST perform an initial Constitution Check that confirms alignment with all five principles before any research tasks proceed.
+- Tests generated from `/specs/[feature]/plan.md` and `/specs/[feature]/contracts/` MUST be written and allowed to fail before implementation (strict TDD).
+- Task plans MUST schedule updates to `.github/composer-sentinel.yml`, PR templates, and issue templates whenever behaviors change.
+- Any change that affects automation outputs MUST include updated fixtures or golden files demonstrating the new behavior.
 
 ## Governance
-<!-- Example: Constitution supersedes all other practices; Amendments require documentation, approval, migration plan -->
 
-[GOVERNANCE_RULES]
-<!-- Example: All PRs/reviews must verify compliance; Complexity must be justified; Use [GUIDANCE_FILE] for runtime development guidance -->
+1. Amendments require a pull request that updates this constitution, references affected principles, and links to impacted specs, plans, or tasks.
+2. Versioning follows semantic rules:
+   - Bump MAJOR when removing or redefining principles or governance obligations.
+   - Bump MINOR when adding a new principle or expanding mandatory guidance.
+   - Bump PATCH for clarifications that do not alter obligations.
+3. Ratification occurs once maintainers approve and merge the PR updating this file; Last Amended reflects the merge date.
+4. Compliance reviews run at least once per quarter and before each tagged release; findings MUST be logged in the durable PR or an issue.
+5. All dependent templates and runtime guidance MUST be updated within the same PR as the constitution change.
 
-**Version**: [CONSTITUTION_VERSION] | **Ratified**: [RATIFICATION_DATE] | **Last Amended**: [LAST_AMENDED_DATE]
-<!-- Example: Version: 2.1.1 | Ratified: 2025-06-13 | Last Amended: 2025-07-16 -->
+**Version**: 1.0.0 | **Ratified**: 2025-09-27 | **Last Amended**: 2025-09-27
