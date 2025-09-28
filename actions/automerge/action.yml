@@ -1,0 +1,24 @@
+name: "Composer Sentinel Automerge"
+description: "Automerge durable Composer Sentinel security pull requests."
+author: "truecms"
+inputs:
+  production-branch:
+    description: "Primary production branch name."
+    required: false
+    default: "main"
+  merge-method:
+    description: "Merge strategy to use (merge, squash, rebase)."
+    required: false
+    default: "merge"
+  required-checks:
+    description: "Comma-separated list of required status checks."
+    required: false
+    default: ""
+branding:
+  icon: "git-merge"
+  color: "green"
+runs:
+  using: "docker"
+  image: "../../Dockerfile"
+  args:
+    - "automerge"

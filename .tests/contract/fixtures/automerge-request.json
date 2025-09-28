@@ -1,0 +1,7 @@
+{
+  "repo": "truecms/example",
+  "run_id": "456",
+  "pr_number": 42,
+  "merge_method": "merge",
+  "required_checks": ["tests", "lint"]
+}

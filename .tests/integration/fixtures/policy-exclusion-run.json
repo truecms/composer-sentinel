@@ -1,0 +1,24 @@
+{
+  "repo": "truecms/example",
+  "run_id": "1001",
+  "policy_path": ".github/composer-sentinel.yml",
+  "production_branch": "main",
+  "allow_self_update": false,
+  "renovate_guard_mode": "warn",
+  "composer_audit": {
+    "advisories": [],
+    "skipped": [
+      {
+        "package": "vendor/risk-lib",
+        "advisory_id": "GHSA-4444-5555-6666",
+        "reason": "policy-exclusion",
+        "justification": "Risk accepted until Q4"
+      }
+    ]
+  },
+  "policy": {
+    "filters": {
+      "exclude_packages": ["vendor/risk-lib"]
+    }
+  }
+}

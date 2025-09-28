@@ -1,0 +1,19 @@
+{
+  "repo": "truecms/example",
+  "run_id": "1000",
+  "policy_path": ".github/composer-sentinel.yml",
+  "production_branch": "main",
+  "allow_self_update": false,
+  "renovate_guard_mode": "warn",
+  "composer_audit": {
+    "advisories": [],
+    "unknown": [
+      {
+        "package": "vendor/legacy-lib",
+        "advisory_id": "GHSA-1111-2222-3333",
+        "introduced": "0.8.0",
+        "recommended_fix": "manual"
+      }
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+name: "Composer Sentinel"
+description: "Run security-only Composer remediation with durable PR updates."
+author: "truecms"
+inputs:
+  policy-path:
+    description: "Path to the composer-sentinel policy file."
+    required: false
+    default: ".github/composer-sentinel.yml"
+  production-branch:
+    description: "Branch to sync before applying updates."
+    required: false
+    default: "main"
+  allow-self-update:
+    description: "Allow self-update workflow adjustments during the run."
+    required: false
+    default: "false"
+  renovate-guard-mode:
+    description: "Renovate guard mode (off, warn, block)."
+    required: false
+    default: "warn"
+branding:
+  icon: "shield"
+  color: "blue"
+runs:
+  using: "docker"
+  image: "../../Dockerfile"
+  args:
+    - "sentinel"

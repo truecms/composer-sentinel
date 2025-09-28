@@ -1,0 +1,16 @@
+{
+  "repo": "truecms/example",
+  "run_id": "1002",
+  "policy_path": ".github/composer-sentinel.yml",
+  "production_branch": "main",
+  "allow_self_update": false,
+  "renovate_guard_mode": "block",
+  "renovate_signals": {
+    "open_prs": [
+      {
+        "branch": "renovate/composer-package",
+        "title": "chore: update package"
+      }
+    ]
+  }
+}
