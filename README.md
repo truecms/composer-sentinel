@@ -37,8 +37,8 @@ templates/
 
 ## Prerequisites
 - GitHub repository with Composer-managed project and branch protection on your production branch (e.g. `main`).
-- GitHub Actions permissions to create/update PRs, issues, and workflow files (`contents: write`, `pull_requests: write`, `issues: write`).
-- Optional secrets: `SENTINEL_GIT_NAME`, `SENTINEL_GIT_EMAIL` for commit authorship.
+- GitHub Actions permissions to create/update PRs, issues, workflow files, and trigger downstream pipelines (`contents: write`, `pull_requests: write`, `issues: write`, `workflows: write`).
+- Secrets: `SENTINEL_GIT_NAME`, `SENTINEL_GIT_EMAIL` for commit authorship, plus `COMPOSER_SENTINEL_TOKEN` (PAT or GitHub App token with `repo` + `workflow` scopes) used to push the durable PR as an authorized user.
 - Recommended: declare your PHP runtime in `composer.json` (`"config": { "platform": { "php": "8.3.12" } }`) so Sentinel can match the interpreter before running `composer audit`.
 
 ## Policy Configuration
@@ -62,6 +62,12 @@ pr:
   title: "chore: composer security updates"
   labels: ["security", "automated"]
   draft: true
+
+git:
+  actor:
+    username: security-bot
+    email: security-bot@example.com
+    token_secret: COMPOSER_SENTINEL_TOKEN
 
 merge_policy:
   allow_auto_merge: true
@@ -115,6 +121,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      workflows: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -125,6 +132,9 @@ jobs:
           policy-path: .github/composer-sentinel.yml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+          SENTINEL_GIT_NAME: "Security Bot"
+          SENTINEL_GIT_EMAIL: "security-bot@example.com"
 ```
 
 ### Example Automerge Workflow
@@ -150,6 +160,7 @@ jobs:
         uses: truecms/composer-sentinel/actions/automerge@001-implement-composer-sentinel
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 ```
 
 ## Local & Pre-Release Testing

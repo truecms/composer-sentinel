@@ -40,6 +40,22 @@
         "branch_prefix": {"type": "string"}
       }
     },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "username": {"type": "string"},
+            "email": {"type": "string"},
+            "token_secret": {"type": "string"}
+          },
+          "required": ["username", "email"]
+        }
+      }
+    },
     "merge_policy": {
       "type": "object",
       "additionalProperties": false,

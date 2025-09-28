@@ -66,6 +66,7 @@ sys.path.insert(0, str(SRC_DIR))
 
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_BRANCH_PREFIX = "deps/"
+DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 
 from render_pr import GitHubClient  # type: ignore
 
@@ -134,6 +135,9 @@ class Outcome:
     sync_status: str
     composer_version: Optional[str]
     production_branch: str
+    git_actor: Optional[str]
+    git_actor_token_secret: Optional[str]
+    git_actor_token_present: bool
 
 
 def ensure_branch(workspace: Path, branch_name: str, production_branch: str) -> str:
@@ -268,6 +272,47 @@ def perform_run() -> Outcome:
     primary_package_hint: Optional[str] = None
     branches_to_delete: List[str] = []
 
+    git_actor_username: Optional[str] = None
+    git_actor_email: Optional[str] = None
+    git_actor_token_secret: Optional[str] = None
+    git_actor_token_value: Optional[str] = None
+
+    git_block = policy_data.get("git") if isinstance(policy_data, dict) else None
+    if isinstance(git_block, dict):
+        actor_block = git_block.get("actor")
+        if isinstance(actor_block, dict):
+            username_val = actor_block.get("username")
+            email_val = actor_block.get("email")
+            token_secret_val = actor_block.get("token_secret")
+            if isinstance(username_val, str) and username_val.strip():
+                git_actor_username = username_val.strip()
+            if isinstance(email_val, str) and email_val.strip():
+                git_actor_email = email_val.strip()
+            if isinstance(token_secret_val, str) and token_secret_val.strip():
+                git_actor_token_secret = token_secret_val.strip()
+
+    if git_actor_username and git_actor_email and not git_actor_token_secret:
+        git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
+
+    if git_actor_username and not os.environ.get("SENTINEL_GIT_NAME"):
+        os.environ["SENTINEL_GIT_NAME"] = git_actor_username
+    if git_actor_email and not os.environ.get("SENTINEL_GIT_EMAIL"):
+        os.environ["SENTINEL_GIT_EMAIL"] = git_actor_email
+
+    if git_actor_token_secret:
+        git_actor_token_value = os.environ.get(git_actor_token_secret)
+        if git_actor_token_value:
+            message = "Using policy-configured git actor "
+            message += git_actor_username or "(username unspecified)"
+            message += f" with token secret '{git_actor_token_secret}'"
+            if git_actor_token_secret == DEFAULT_ACTOR_TOKEN_SECRET:
+                message += " (default)"
+            notice(message)
+        else:
+            warning(
+                f"Policy requests git actor token '{git_actor_token_secret}' but environment variable is unset"
+            )
+
     policy_branch = extract_branch(policy_data)
     if policy_branch:
         notice(
@@ -307,9 +352,19 @@ def perform_run() -> Outcome:
     else:
         production_branch = DEFAULT_PRODUCTION_BRANCH
 
-    branch_name = (
-        f"{branch_prefix}{repo_name}" if repo_name else f"{branch_prefix}main"
-    )
+    def sanitize_branch_component(value: str) -> str:
+        return re.sub(r"[^A-Za-z0-9._-]", "_", value)
+
+    default_branch_component = sanitize_branch_component("composer-sentinel")
+    branch_name = f"{branch_prefix}{default_branch_component}"
+
+    legacy_branch_candidate: Optional[str] = None
+    if repo_name:
+        repo_component = sanitize_branch_component(repo_name)
+        candidate = f"{branch_prefix}{repo_component}"
+        if candidate != branch_name:
+            legacy_branch_candidate = candidate
+
     notice(f"Using base branch '{production_branch}' for durable PR operations")
 
     composer_json = workspace / "composer.json"
@@ -355,9 +410,6 @@ def perform_run() -> Outcome:
 
     php_alternatives = list_php_alternatives()
 
-    def sanitize_branch_component(value: str) -> str:
-        return re.sub(r"[^A-Za-z0-9._-]", "_", value)
-
     def select_php_binary(requirement: Optional[str]) -> Optional[str]:
         if requirement:
             match = re.search(r"\d+\.\d+(?:\.\d+)?", requirement)
@@ -397,6 +449,18 @@ def perform_run() -> Outcome:
     else:
         if php_requirement:
             warning(f"Could not resolve PHP interpreter for requirement '{php_requirement}'")
+
+    if legacy_branch_candidate and (workspace / ".git").exists():
+        legacy_remote = run(
+            ["git", "ls-remote", "--heads", "origin", legacy_branch_candidate],
+            cwd=workspace,
+            capture_output=True,
+        )
+        if legacy_remote.stdout.strip():
+            notice(
+                f"Found legacy durable branch '{legacy_branch_candidate}'; marking for retirement"
+            )
+            branches_to_delete.append(legacy_branch_candidate)
 
     if not (workspace / ".git").exists():
         warning("Workspace is not a git repository; skipping durable branch operations")
@@ -796,6 +860,14 @@ def perform_run() -> Outcome:
             branches_to_delete.append(old_branch_name)
             branch_name = desired_branch_name
 
+    preferred_push_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
+    if not preferred_push_token:
+        warning(
+            "No authentication token available for git pushes; durable PR may not be updated"
+        )
+
+    actor_token_available = bool(git_actor_token_value)
+
     if resolved and sync_status not in {"conflict", "detached"}:
         diff = run(["git", "status", "--porcelain"], cwd=workspace, capture_output=True)
         status_output = diff.stdout.strip()
@@ -806,11 +878,10 @@ def perform_run() -> Outcome:
             configure_git_identity(workspace)
             run(["git", "add", "composer.json", "composer.lock"], cwd=workspace)
             run(["git", "commit", "-m", "chore: apply composer security updates"], cwd=workspace, check=True)
-            token = os.environ.get("GITHUB_TOKEN")
-            if token:
-                push_branch(workspace, repo, branch_name, token)
+            if preferred_push_token:
+                push_branch(workspace, repo, branch_name, preferred_push_token)
                 client = GitHubClient(
-                    token=token,
+                    token=preferred_push_token,
                     api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
                 )
                 pr = ensure_pr(client, repo, owner, branch_name, production_branch)
@@ -828,10 +899,39 @@ def perform_run() -> Outcome:
                             f"Requested remote deletion of obsolete branch {obsolete_branch}"
                         )
             else:
-                warning("GITHUB_TOKEN missing; unable to push durable branch")
+                warning("Authentication token missing; unable to push durable branch")
             pr_status = "updated"
         else:
             notice("No file changes detected; skipping commit and push")
+    elif branches_to_delete and (workspace / ".git").exists():
+        if preferred_push_token:
+            configure_git_identity(workspace)
+            run(
+                [
+                    "git",
+                    "remote",
+                    "set-url",
+                    "origin",
+                    f"https://x-access-token:{preferred_push_token}@github.com/{repo}.git",
+                ],
+                cwd=workspace,
+                check=True,
+            )
+            for obsolete_branch in branches_to_delete:
+                if obsolete_branch != branch_name:
+                    run(
+                        ["git", "push", "origin", f":{obsolete_branch}"],
+                        cwd=workspace,
+                        capture_output=True,
+                        check=False,
+                    )
+                    notice(
+                        f"Requested remote deletion of obsolete branch {obsolete_branch}"
+                    )
+        else:
+            warning(
+                "Authentication token missing; unable to retire legacy durable branch(es)"
+            )
 
     return Outcome(
         resolved=resolved,
@@ -844,6 +944,9 @@ def perform_run() -> Outcome:
         sync_status=sync_status,
         composer_version=composer_version,
         production_branch=production_branch,
+        git_actor=git_actor_username,
+        git_actor_token_secret=git_actor_token_secret,
+        git_actor_token_present=actor_token_available,
     )
 
 
@@ -880,6 +983,11 @@ payload = {
         "unknown": outcome.unknown,
     },
     "sync": {"status": outcome.sync_status},
+    "git_actor": {
+        "username": outcome.git_actor,
+        "token_secret": outcome.git_actor_token_secret,
+        "token_present": outcome.git_actor_token_present,
+    },
     "renovate_guard_mode": (
         os.environ.get("INPUT_RENOVATE_GUARD_MODE")
         or os.environ.get("INPUT_RENOVATE-GUARD-MODE")
@@ -904,11 +1012,50 @@ create_automerge_request() {
   python3 - "$output" <<'PY'
 import json
 import os
+import sys
 from pathlib import Path
+
+DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 
 output_path = Path(os.environ.get("AUTOMERGE_REQUEST_PATH"))
 repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
 run_id = os.environ.get("GITHUB_RUN_ID", "0")
+
+policy_input = (
+    os.environ.get("INPUT_POLICY_PATH")
+    or os.environ.get("INPUT_POLICY-PATH")
+    or ".github/composer-sentinel.yml"
+)
+workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+policy_path = (workspace / policy_input).resolve()
+
+git_actor = None
+git_actor_token_secret = None
+
+if policy_path.exists():
+    try:
+        import yaml  # type: ignore
+
+        policy_data = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
+        if isinstance(policy_data, dict):
+            git_block = policy_data.get("git")
+            if isinstance(git_block, dict):
+                actor_block = git_block.get("actor")
+                if isinstance(actor_block, dict):
+                    username = actor_block.get("username")
+                    token_secret = actor_block.get("token_secret")
+                    if isinstance(username, str) and username.strip():
+                        git_actor = username.strip()
+                    if isinstance(token_secret, str) and token_secret.strip():
+                        git_actor_token_secret = token_secret.strip()
+    except Exception as exc:  # pragma: no cover
+        print(
+            f"::warning::Failed to parse policy file for automerge request: {exc}",
+            file=sys.stderr,
+        )
+
+if git_actor and not git_actor_token_secret:
+    git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
 
 payload = {
     "repo": repo,
@@ -918,6 +1065,10 @@ payload = {
     "required_checks": [],
     "checks_ok": False,
     "allow_merge": False,
+    "git_actor": {
+        "username": git_actor,
+        "token_secret": git_actor_token_secret,
+    },
 }
 
 output_path.write_text(json.dumps(payload), encoding="utf-8")
