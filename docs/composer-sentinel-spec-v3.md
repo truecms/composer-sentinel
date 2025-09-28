@@ -101,6 +101,12 @@ pr:
   draft: true                   # open PR as draft first
   reviewers: ["alice", "bob"]   # request reviews from these users
 
+git:
+  actor:
+    username: security-bot       # GitHub username with write access
+    email: security-bot@example.com
+    token_secret: COMPOSER_SENTINEL_TOKEN
+
 merge_policy:
   allow_auto_merge: true
   merge_method: squash          # merge | squash | rebase
@@ -133,9 +139,10 @@ sync:
   source_branch: production     # branch to sync into the Sentinel PR branch
   mode: rebase                  # rebase | merge
   message: "chore: sync production into security branch before updates"
-
-# Git identity is set via environment variables in the workflow:
-#   SENTINEL_GIT_NAME, SENTINEL_GIT_EMAIL
+# Sentinel infers git author identity from git.actor. When `token_secret` is
+# omitted the default `COMPOSER_SENTINEL_TOKEN` secret is used; workflows must
+# expose that variable so durable PR pushes originate from a user token and do
+# not suppress downstream workflows.
 ```
 
 Notes:
@@ -944,4 +951,3 @@ We default to `GITHUB_TOKEN`. It can create and update PRs and issues. It does n
 - Keep the policy schema tight. `additionalProperties: false` is deliberate.
 - Write unit-like smoke tests where practical in bash or Python to validate templating and JSON parsing.
 ```
-

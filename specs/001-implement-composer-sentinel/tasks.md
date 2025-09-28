@@ -42,6 +42,15 @@
 - [X] **T028** Final verification task: run full Sentinel + Automerge workflows in a dry-run environment, confirm integration tests pass, and document outcomes in the durable PR description.
 - [X] **T029** Detect PHP version constraints from `composer.json`/`composer.lock` and align the Sentinel runtime before executing Composer commands.
 - [ ] **T030** Update the Docker build to install the PHP version declared in `config.platform.php`, falling back to the newest packaged PHP when unset, and honour `require.php` constraints so Sentinel runs under the project’s expected engine.
+- [ ] **T031** Remove reliance on the action input defaulting `production-branch` to `main`, ensuring Sentinel suppresses the override notice when policy already provides the base branch and updating action metadata/documentation accordingly.
+- [ ] **T032 [P]** Author failing integration test `/.tests/integration/test_dependency_release_notes_table.py` that asserts the durable PR body contains a dependency update table listing package, from → to versions, advisory IDs, and release notes links for each resolved advisory.
+- [ ] **T033** Extend `src/sentinel.sh` to capture per-package version deltas and advisory metadata in the run artifact consumed by `render_pr.py`, including Packagist URLs needed for release notes resolution.
+- [ ] **T034** Implement release notes enrichment utility in `src/release_notes.py` (or equivalent module) with unit coverage under `/.tests/unit/test_release_notes.py`, resolving changelog or GitHub release URLs from Packagist metadata and providing summary highlights.
+- [ ] **T035** Update `src/render_pr.py` and `templates/pr_body.md.tmpl` to render the dependency update detail table with release notes links and highlights, ensuring append-only behaviour and backwards-compatible formatting for historic sections.
+- [X] **T036** Extend Sentinel and Automerge workflows to honour a policy-driven Git author (`git.actor.username/email/token_secret`), wire credentials into pushes/PR creation, update schema, templates, and README with setup guidance, and verify downstream workflows trigger when using the configured token.
+- [ ] **T037 [P]** Author failing integration test `/.tests/integration/test_durable_pr_title.py` asserting the durable PR title uses the `sec:` prefix and enumerates each updated package with its target version.
+- [ ] **T038** Extend `src/sentinel.sh` (or associated GitHub client helper) to compose and set the durable PR title according to the `sec:` convention, preserving existing title when no updates occur.
+- [ ] **T039** Document the PR title convention in `templates/pr_body.md.tmpl` comments and update any operator messaging (`src/render_pr.py`) to warn when the title diverges from the expected `sec:` format.
 
 ## Dependencies
 - Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).
@@ -53,6 +62,14 @@
 - T020 depends on policy validation (T017) and durable PR flow (T012).
 - T022 requires preceding GitHub interactions from T015–T019.
 - T029 must complete before adjusting Docker packaging in T030.
+- T032 depends on durable PR integration scaffolding from T008 and renderer scaffolding from T015.
+- T033 depends on sentinel core orchestration (T012–T014) and advisory parsing (T013).
+- T034 depends on policy validation outputs (T017) and new metadata emitted in T033.
+- T035 depends on renderer groundwork (T015), enrichment utilities (T034), and template availability (T021).
+- T036 depends on durable PR orchestration (T012–T015) and policy/schema updates (T017), and must land before documenting or enforcing workflow behaviour in README/quickstart.
+- T037 depends on durable PR integration scaffolding from T008, renderer scaffolding from T015, and policy documentation from T021.
+- T038 depends on sentinel core orchestration (T012–T014) and GitHub client utilities (T022).
+- T039 depends on template updates (T021), renderer enhancements (T035), and title setting logic (T038).
 - Polish tasks (T023–T028) run after core implementation.
 
 ## Parallel Execution Example

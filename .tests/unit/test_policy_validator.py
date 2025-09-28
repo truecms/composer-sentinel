@@ -45,3 +45,44 @@ def test_policy_validator_requires_mapping(tmp_path: Path) -> None:
 
     assert result.returncode != 0
     assert "Policy file must define a YAML mapping" in result.stderr
+
+
+def test_policy_validator_requires_actor_username(tmp_path: Path) -> None:
+    policy_content = """
+mode:
+  strategy: require
+  max_bump: patch
+git:
+  actor:
+    email: bot@example.com
+    token_secret: COMPOSER_SENTINEL_TOKEN
+""".strip()
+
+    policy_path = tmp_path / "policy.yml"
+    policy_path.write_text(policy_content, encoding="utf-8")
+
+    result = run_validator(policy_path)
+
+    assert result.returncode == 1
+    assert "git/actor" in result.stderr
+    assert "username" in result.stderr
+
+
+def test_policy_validator_allows_default_actor_token_secret(tmp_path: Path) -> None:
+    policy_content = """
+mode:
+  strategy: require
+  max_bump: patch
+git:
+  actor:
+    username: service-bot
+    email: bot@example.com
+""".strip()
+
+    policy_path = tmp_path / "policy.yml"
+    policy_path.write_text(policy_content, encoding="utf-8")
+
+    result = run_validator(policy_path)
+
+    assert result.returncode == 0
+    assert "Policy validation passed." in result.stdout

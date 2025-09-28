@@ -24,6 +24,9 @@
   - `head_sha` (git SHA)
   - `pr_number` (integer)
   - `run_history` (ordered list of SentinelRun references)
+  - `detail_sections` (array<DependencyUpdateSummary>)
+  - `title` (string current durable PR title)
+  - `title_format_version` (semver string controlling how Sentinel composes the `sec:` title)
   - `sync_strategy` (enum: `rebase`, `merge`)
   - `status_checks_required` (array<string>)
   - `annotations` (array<Annotation>)
@@ -41,6 +44,9 @@
   - `severity` (enum: `low`, `medium`, `high`, `critical`, `unknown`)
   - `resolution_type` (enum: `update`, `policy-excluded`, `blocked`)
   - `notes` (string)
+  - `release_notes_url` (string URL to upstream release notes/changelog; MUST be HTTPS when provided)
+  - `source_link` (string URL to Packagist or repository compare view for the update)
+  - `release_highlights` (string summary capturing key changes pulled into the PR body table)
 
 ## Entity: SkippedAdvisory
 - **Purpose**: Tracks vulnerabilities left unresolved due to policy exclusions or blockers.
@@ -71,6 +77,9 @@
   - `filters.exclude_packages` (array<string>)
   - `filters.only_packages` (array<string>)
   - `pr.branch_prefix` (string)
+  - `git.actor.username` (string GitHub login with repository write access)
+  - `git.actor.email` (string email used for commits)
+  - `git.actor.token_secret` (string secret name providing PAT/App token for pushes; defaults to `COMPOSER_SENTINEL_TOKEN` when omitted)
   - `merge_policy.allow_auto_merge` (bool)
   - `self_update.enabled` (bool)
   - `unknown_severity.create_issue` (bool)
@@ -117,3 +126,16 @@
 - `SentinelRun` updates `DurableSecurityPullRequest`, `UnknownSeverityIssue`, and influences `AutomergeWorkflow` readiness.
 - `ComposerSentinelPolicy` informs behaviour of all operational entities; schema updates must occur in lockstep with code.
 - `SelfUpdateTask` and `AutomergeWorkflow` operate on separate branches but share the same release automation.
+- `DependencyUpdateSummary` rows are generated from `AdvisoryResolution` data during each `SentinelRun` and appended to `DurableSecurityPullRequest.detail_sections` for PR body rendering via `render_pr.py` and `templates/pr_body.md.tmpl`.
+- Durable PR title metadata (`DurableSecurityPullRequest.title`) is regenerated each run from `AdvisoryResolution` packages to maintain the `sec:` prefix contract without losing human edits when no updates occur.
+
+## Entity: DependencyUpdateSummary
+- **Purpose**: Represents a single table row rendered in the durable PR detailing dependency updates.
+- **Fields**:
+  - `package` (string vendor/name)
+  - `from_version` (string)
+  - `to_version` (string)
+  - `advisory_ids` (array<string> of GHSA/CVE identifiers driving the update)
+  - `release_notes_url` (string URL pointing to upstream release notes or changelog)
+  - `source_link` (string URL to Packagist package or compare diff)
+  - `release_highlights` (string summarising key changes or security notes for reviewers)

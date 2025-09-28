@@ -54,6 +54,8 @@ A DevSecOps engineer configures Composer Sentinel so their PHP repositories rece
 ### Acceptance Scenarios
 1. **Given** a repository with outstanding security advisories, **When** Sentinel runs on schedule, **Then** it updates the durable security PR with only the necessary lockfile changes, documents skipped items with policy references, and leaves CI green while flagging next steps.
 2. **Given** a scheduled run encounters advisories with unknown severity, **When** Sentinel finishes, **Then** it creates or updates the consolidated escalation issue, annotates the durable PR, and includes remediation guidance without failing the workflow.
+3. **Given** Sentinel upgrades one or more dependencies, **When** the durable PR body is updated, **Then** it appends a dependency update summary table that lists each package, shows previous → target versions, links to upstream release notes or changelog entries, and cites the relevant advisory identifiers.
+4. **Given** Sentinel prepares a durable PR with dependency upgrades, **When** the branch is pushed, **Then** the PR title is formatted as `sec: Updated <package>@<version>, …` listing every updated package and target version so reviewers instantly understand the scope.
 
 ### Edge Cases
 - Sentinel runs when no advisories or abandoned packages exist.
@@ -72,12 +74,18 @@ A DevSecOps engineer configures Composer Sentinel so their PHP repositories rece
 - **FR-006**: The system MUST create or update a consolidated unknown-severity issue with the prescribed labels, assignees, and run metadata.
 - **FR-007**: The system MUST offer an optional auto-merge entrypoint that merges the durable PR only when required checks pass and branch protection allows it.
 - **FR-008**: The system MUST support an optional self-update mode that keeps consumer workflows pinned to an approved major version of Composer Sentinel.
+- **FR-009**: The system MUST render a detailed dependency update table in the durable PR body for each run, including package name, previous and target versions, advisory identifiers, Packagist (or source) links, and release notes or changelog URLs with a concise summary of highlights.
+- **FR-010**: The system MUST set the durable PR title using the `sec:` prefix followed by a comma-separated list of `vendor/package` targets and their updated versions (e.g., `sec: Updated drupal/stage_file_proxy to v3.1.6, drupal/tfa to 3.5.1`).
+- **FR-011**: The system MUST support a configurable Git author in `.github/composer-sentinel.yml`, using the supplied account (name, email, optional token secret) for durable PR pushes so that downstream workflows trigger with full permissions; documentation MUST describe granting the actor write access and default to the existing `COMPOSER_SENTINEL_TOKEN` secret when no token is specified.
 
 ### Key Entities *(include if feature involves data)*
 - **Durable Security Pull Request**: A single, continuously updated PR (branch prefix `deps/…`) that contains Composer lockfile changes, run summaries, and policy decisions.
 - **Composer Sentinel Policy File**: Repository-level YAML configuration that sets update strategy, exclusions, unknown-severity handling, Renovate guard mode, sync behaviour, and self-update preferences.
 - **Unknown Severity Escalation Issue**: A consolidated GitHub issue that tracks advisories lacking severity data, including timestamps, impacted packages, and required follow-up owners.
 - **Automation Workflows**: Scheduled `sentinel` and `automerge` actions that enforce security-only updates, maintain branch hygiene, and merge approved changes.
+- **Dependency Update Summary Table**: Structured PR body section produced by `render_pr.py` and `templates/pr_body.md.tmpl` that aggregates per-package version changes, advisory metadata, and links to release notes for reviewer triage.
+- **Authorized Git Actor Configuration**: Policy-managed credentials (actor username/email + secret key reference) that Sentinel and Automerge use when pushing branches or opening PRs to ensure GitHub treats the events as user-originated.
+- **PR Title Formatter**: Sentinel-run component that composes the `sec:` prefixed durable PR title from the resolved advisories list and updates GitHub metadata without overwriting human edits unless changes occurred.
 
 ---
 
