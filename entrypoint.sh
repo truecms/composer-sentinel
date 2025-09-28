@@ -265,6 +265,9 @@ def perform_run() -> Outcome:
                 return prefix.strip()
         return None
 
+    primary_package_hint: Optional[str] = None
+    branches_to_delete: List[str] = []
+
     policy_branch = extract_branch(policy_data)
     if policy_branch:
         notice(
@@ -348,6 +351,9 @@ def perform_run() -> Outcome:
             return []
 
     php_alternatives = list_php_alternatives()
+
+    def sanitize_branch_component(value: str) -> str:
+        return re.sub(r"[^A-Za-z0-9._-]", "_", value)
 
     def select_php_binary(requirement: Optional[str]) -> Optional[str]:
         if requirement:
@@ -558,6 +564,7 @@ def perform_run() -> Outcome:
             notice(
                 f"Detected advisory {advisory['advisory_id']} for {package} (severity {advisory.get('severity', 'unknown')})"
             )
+        primary_package_hint = sorted(vulnerabilities.keys())[0]
     else:
         notice("No composer advisories detected; nothing to remediate")
 
@@ -702,6 +709,43 @@ def perform_run() -> Outcome:
     pr_url = None
     pr_status = "unchanged"
 
+    if resolved:
+        target_package = resolved[0].get("package") or primary_package_hint or repo_name or "dependency"
+        target_version = resolved[0].get("target_version") or versions_after.get(target_package, "")
+        component = sanitize_branch_component(target_package.replace("/", "_"))
+        if target_version:
+            component += f"_{sanitize_branch_component(target_version)}"
+        if len(resolved) > 1:
+            component += f"_{len(resolved)}pkgs"
+        desired_branch_name = f"{branch_prefix}{component}"
+        if desired_branch_name != branch_name:
+            notice(
+                f"Renaming durable branch from {branch_name} to {desired_branch_name}"
+            )
+            old_branch_name = branch_name
+            run(
+                ["git", "branch", "-m", branch_name, desired_branch_name],
+                cwd=workspace,
+                check=True,
+            )
+            branches_to_delete.append(old_branch_name)
+            branch_name = desired_branch_name
+    elif primary_package_hint:
+        component = sanitize_branch_component(primary_package_hint.replace("/", "_"))
+        desired_branch_name = f"{branch_prefix}{component}"
+        if desired_branch_name != branch_name:
+            notice(
+                f"Renaming durable branch from {branch_name} to {desired_branch_name}"
+            )
+            old_branch_name = branch_name
+            run(
+                ["git", "branch", "-m", branch_name, desired_branch_name],
+                cwd=workspace,
+                check=True,
+            )
+            branches_to_delete.append(old_branch_name)
+            branch_name = desired_branch_name
+
     if resolved and sync_status not in {"conflict", "detached"}:
         diff = run(["git", "status", "--porcelain"], cwd=workspace, capture_output=True)
         status_output = diff.stdout.strip()
@@ -722,6 +766,17 @@ def perform_run() -> Outcome:
                 pr = ensure_pr(client, repo, owner, branch_name, production_branch)
                 pr_number = pr.get("number") if pr else None
                 pr_url = pr.get("html_url") if pr else None
+                for obsolete_branch in branches_to_delete:
+                    if obsolete_branch != branch_name:
+                        run(
+                            ["git", "push", "origin", f":{obsolete_branch}"],
+                            cwd=workspace,
+                            capture_output=True,
+                            check=False,
+                        )
+                        notice(
+                            f"Requested remote deletion of obsolete branch {obsolete_branch}"
+                        )
             else:
                 warning("GITHUB_TOKEN missing; unable to push durable branch")
             pr_status = "updated"
