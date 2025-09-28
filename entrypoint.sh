@@ -410,36 +410,24 @@ def perform_run() -> Outcome:
         composer_version = run(["composer", "--version"], cwd=workspace, capture_output=True).stdout.strip()
         notice(composer_version)
 
-    def collect_audit_results(notice_message: Optional[str] = None) -> Dict[str, Dict[str, str]]:
+    def collect_audit_results() -> Dict[str, Dict[str, str]]:
         advisories: Dict[str, Dict[str, str]] = {}
         if not composer_path or not composer_json.exists():
             return advisories
 
-        audit_commands = [
-            ("locked", ["composer", "audit", "--format=json", "--locked", "--no-interaction"]),
-            ("standard", ["composer", "audit", "--format=json", "--no-interaction"]),
-        ]
-
-        fallback_added: List[str] = []
-        for label, command in audit_commands:
-            proc = run(command, cwd=workspace, capture_output=True)
-            output = proc.stdout.strip()
-            if proc.returncode not in (0, 1):
-                warning(
-                    f"composer audit ({label}) exited with {proc.returncode}: {proc.stderr.strip()}"
-                )
-            if not output:
-                continue
-            parsed = parse_audit(output)
-            for package, entry in parsed.items():
-                if package not in advisories:
-                    advisories[package] = entry
-                    if label == "standard":
-                        fallback_added.append(package)
-        if notice_message and fallback_added:
-            notice(
-                notice_message + ", ".join(sorted(fallback_added))
+        proc = run(
+            ["composer", "audit", "--format=json", "--no-interaction"],
+            cwd=workspace,
+            capture_output=True,
+        )
+        output = proc.stdout.strip()
+        if proc.returncode not in (0, 1):
+            warning(
+                f"composer audit exited with {proc.returncode}: {proc.stderr.strip()}"
             )
+        if output:
+            parsed = parse_audit(output)
+            advisories.update(parsed)
         return advisories
 
     def parse_semver(version: str) -> Optional[Tuple[int, int, int]]:
@@ -563,9 +551,7 @@ def perform_run() -> Outcome:
         )
         return target_version
 
-    vulnerabilities = collect_audit_results(
-        "composer audit without --locked reported advisories: "
-    )
+    vulnerabilities = collect_audit_results()
 
     if vulnerabilities:
         for package, advisory in vulnerabilities.items():
