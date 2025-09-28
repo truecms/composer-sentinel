@@ -41,6 +41,7 @@
 - [X] **T027** Add GitHub Actions workflow `.github/workflows/tests.yml` installing bats and running contract/integration/unit test suites on push and PR.
 - [X] **T028** Final verification task: run full Sentinel + Automerge workflows in a dry-run environment, confirm integration tests pass, and document outcomes in the durable PR description.
 - [X] **T029** Detect PHP version constraints from `composer.json`/`composer.lock` and align the Sentinel runtime before executing Composer commands.
+- [ ] **T030** Update the Docker build to install the PHP version declared in `config.platform.php`, falling back to the newest packaged PHP when unset, and honour `require.php` constraints so Sentinel runs under the project’s expected engine.
 
 ## Dependencies
 - Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).
@@ -51,6 +52,7 @@
 - T018 depends on T012; T019 depends on durable PR readiness (T012–T015).
 - T020 depends on policy validation (T017) and durable PR flow (T012).
 - T022 requires preceding GitHub interactions from T015–T019.
+- T029 must complete before adjusting Docker packaging in T030.
 - Polish tasks (T023–T028) run after core implementation.
 
 ## Parallel Execution Example
