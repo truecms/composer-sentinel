@@ -23,14 +23,14 @@
 - [X] **T009 [P]** Create integration test `/.tests/integration/test_unknown_severity_escalation.py` validating consolidated issue creation/update without failing the workflow.
 - [X] **T010 [P]** Create integration test `/.tests/integration/test_policy_exclusion_documentation.py` ensuring skipped advisories are justified per `.github/composer-sentinel.yml`.
 - [X] **T011 [P]** Create integration test `/.tests/integration/test_renovate_guard.py` asserting warn/block behaviour when Renovate signals are detected.
-- **T012** Implement sentinel run orchestration in `src/sentinel.sh` (arg parsing, composer audit invocation, durable PR setup) to satisfy contract and integration tests.
-- **T013** Add composer audit parsing, policy enforcement, and rollback safeguards in `src/sentinel.sh`, ensuring security-only updates and zero-exit warnings.
-- **T014** Implement production branch rebase/sync logic in `src/sentinel.sh` prior to lockfile writes, logging conflicts with actionable guidance.
-- **T015** Render structured run summaries and advisory tables in `src/render_pr.py`, appending context without overwriting history.
-- **T016** Manage consolidated unknown-severity issue lifecycle in `src/null_severity_issue.sh` (create/update/close per policy), including GitHub API interactions.
-- **T017** Implement policy validation CLI in `src/validate_policy.py` and update `schemas/policy.schema.json` to enforce strict configuration.
-- **T018** Implement Renovate guard detection and messaging in `src/renovate_guard.sh`, integrating with sentinel flow to warn or exit cleanly.
-- **T019** Implement auto-merge workflow logic in `src/automerge.sh`, honouring required checks and merge policies.
+- [X] **T012** Implement sentinel run orchestration in `src/sentinel.sh` (arg parsing, composer audit invocation, durable PR setup) to satisfy contract and integration tests.
+- [X] **T013** Add composer audit parsing, policy enforcement, and rollback safeguards in `src/sentinel.sh`, ensuring security-only updates and zero-exit warnings.
+- [X] **T014** Implement production branch rebase/sync logic in `src/sentinel.sh` prior to lockfile writes, logging conflicts with actionable guidance.
+- [X] **T015** Render structured run summaries and advisory tables in `src/render_pr.py`, appending context without overwriting history.
+- [X] **T016** Manage consolidated unknown-severity issue lifecycle in `src/null_severity_issue.sh` (create/update/close per policy), including GitHub API interactions.
+- [X] **T017** Implement policy validation CLI in `src/validate_policy.py` and update `schemas/policy.schema.json` to enforce strict configuration.
+- [X] **T018** Implement Renovate guard detection and messaging in `src/renovate_guard.sh`, integrating with sentinel flow to warn or exit cleanly.
+- [X] **T019** Implement auto-merge workflow logic in `src/automerge.sh`, honouring required checks and merge policies.
 - **T020** Implement self-update capability in `src/self_update.py` to update consumer workflows while respecting major pinning.
 - **T021** Update `templates/pr_body.md.tmpl` to include structured sections for resolved, skipped, and unknown advisories with append-only behaviour.
 - **T022** Ensure GitHub client utilities in `src/render_pr.py`/`src/null_severity_issue.sh` handle pagination, retries, and rate limits per observability requirements.
