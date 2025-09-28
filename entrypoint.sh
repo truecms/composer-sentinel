@@ -268,7 +268,7 @@ def perform_run() -> Outcome:
     policy_branch = extract_branch(policy_data)
     if policy_branch:
         notice(
-            f"Policy {policy_input} specifies production branch '{policy_branch}'"
+            f"Policy {policy_input} sets base branch '{policy_branch}'"
         )
     branch_prefix = extract_branch_prefix(policy_data) or DEFAULT_BRANCH_PREFIX
     if branch_prefix:
@@ -288,7 +288,7 @@ def perform_run() -> Outcome:
         or ""
     ).strip()
     if input_branch:
-        notice(f"Input production branch value '{input_branch}' detected")
+        notice(f"Input base branch override '{input_branch}' detected")
 
     if input_branch and (
         input_branch.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
@@ -304,7 +304,7 @@ def perform_run() -> Outcome:
     branch_name = (
         f"{branch_prefix}{repo_name}" if repo_name else f"{branch_prefix}main"
     )
-    notice(f"Using production branch '{production_branch}' for durable PR operations")
+    notice(f"Using base branch '{production_branch}' for durable PR operations")
 
     composer_json = workspace / "composer.json"
     composer_lock = workspace / "composer.lock"
