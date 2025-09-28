@@ -14,6 +14,9 @@ RUN apt-get update \
         php-zip \
         php-xml \
         php-curl \
+        php-gd \
+        php-mbstring \
+        php-intl \
         unzip \
     && rm -rf /var/lib/apt/lists/*
 
