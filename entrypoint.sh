@@ -209,7 +209,11 @@ def perform_run() -> Outcome:
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
     repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
     owner, repo_name = (repo.split("/", 1) + [""])[:2]
-    production_branch = os.environ.get("INPUT_PRODUCTION_BRANCH", "main")
+    production_branch = (
+        os.environ.get("INPUT_PRODUCTION_BRANCH")
+        or os.environ.get("INPUT_PRODUCTION-BRANCH")
+        or "main"
+    )
     branch_name = f"security/{repo_name}" if repo_name else "security/main"
 
     composer_json = workspace / "composer.json"
@@ -441,7 +445,11 @@ def perform_run() -> Outcome:
 outcome = perform_run()
 
 workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
-policy_input = os.environ.get("INPUT_POLICY_PATH", ".github/composer-sentinel.yml")
+policy_input = (
+    os.environ.get("INPUT_POLICY_PATH")
+    or os.environ.get("INPUT_POLICY-PATH")
+    or ".github/composer-sentinel.yml"
+)
 policy_path = (workspace / policy_input).resolve()
 policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest() if policy_path.exists() else ""
 
@@ -449,10 +457,21 @@ payload = {
     "repo": os.environ.get("GITHUB_REPOSITORY", "unknown/repo"),
     "run_id": os.environ.get("GITHUB_RUN_ID", "0"),
     "timestamp": datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat(),
-    "production_branch": os.environ.get("INPUT_PRODUCTION_BRANCH", "main"),
+    "production_branch": (
+        os.environ.get("INPUT_PRODUCTION_BRANCH")
+        or os.environ.get("INPUT_PRODUCTION-BRANCH")
+        or "main"
+    ),
     "policy_path": str(policy_path),
     "policy_hash": policy_hash,
-    "allow_self_update": os.environ.get("INPUT_ALLOW_SELF_UPDATE", "false").lower() == "true",
+    "allow_self_update": (
+        (
+            os.environ.get("INPUT_ALLOW_SELF_UPDATE")
+            or os.environ.get("INPUT_ALLOW-SELF-UPDATE")
+            or "false"
+        ).lower()
+        == "true"
+    ),
     "composer_version": outcome.composer_version,
     "composer_audit": {
         "advisories": outcome.resolved,
@@ -460,7 +479,11 @@ payload = {
         "unknown": outcome.unknown,
     },
     "sync": {"status": outcome.sync_status},
-    "renovate_guard_mode": os.environ.get("INPUT_RENOVATE_GUARD_MODE", "off"),
+    "renovate_guard_mode": (
+        os.environ.get("INPUT_RENOVATE_GUARD_MODE")
+        or os.environ.get("INPUT_RENOVATE-GUARD-MODE")
+        or "off"
+    ),
     "renovate_signals": {},
     "durable_pr": {
         "branch": outcome.branch,
