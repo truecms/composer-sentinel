@@ -64,6 +64,9 @@ ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
 
+DEFAULT_PRODUCTION_BRANCH = "main"
+DEFAULT_BRANCH_PREFIX = "security/"
+
 from render_pr import GitHubClient  # type: ignore
 
 
@@ -267,17 +270,32 @@ def perform_run() -> Outcome:
         notice(
             f"Policy {policy_input} specifies production branch '{policy_branch}'"
         )
-    branch_prefix = extract_branch_prefix(policy_data) or "security/"
+    branch_prefix = extract_branch_prefix(policy_data) or DEFAULT_BRANCH_PREFIX
     if branch_prefix:
         notice(f"Using durable branch prefix '{branch_prefix}'")
 
-    production_branch = (
+    input_branch = (
         os.environ.get("INPUT_PRODUCTION_BRANCH")
         or os.environ.get("INPUT_PRODUCTION-BRANCH")
-        or policy_branch
-        or "main"
+        or ""
+    ).strip()
+    if input_branch:
+        notice(f"Input production branch value '{input_branch}' detected")
+
+    if input_branch and (
+        input_branch.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
+        or not policy_branch
+        or policy_branch.lower() == DEFAULT_PRODUCTION_BRANCH.lower()
+    ):
+        production_branch = input_branch
+    elif policy_branch:
+        production_branch = policy_branch
+    else:
+        production_branch = DEFAULT_PRODUCTION_BRANCH
+
+    branch_name = (
+        f"{branch_prefix}{repo_name}" if repo_name else f"{branch_prefix}main"
     )
-    branch_name = f"{branch_prefix}{repo_name}" if repo_name else f"{branch_prefix}main"
     notice(f"Using production branch '{production_branch}' for durable PR operations")
 
     composer_json = workspace / "composer.json"
@@ -313,7 +331,7 @@ def perform_run() -> Outcome:
                 check=True,
             )
             return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, FileNotFoundError):
             return []
 
     php_alternatives = list_php_alternatives()
