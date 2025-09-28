@@ -43,6 +43,7 @@ create_sentinel_request() {
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -203,14 +204,74 @@ def perform_run() -> Outcome:
     production_branch = os.environ.get("INPUT_PRODUCTION_BRANCH", "main")
     branch_name = f"security/{repo_name}" if repo_name else "security/main"
 
+    composer_json = workspace / "composer.json"
+    composer_lock = workspace / "composer.lock"
+
+    php_requirement = None
+    if composer_json.exists():
+        try:
+            composer_data = json.loads(composer_json.read_text(encoding="utf-8"))
+            config = composer_data.get("config") or {}
+            if isinstance(config, dict):
+                platform = config.get("platform") or {}
+                if isinstance(platform, dict):
+                    php_requirement = platform.get("php")
+        except json.JSONDecodeError as exc:
+            warning(f"Failed to parse composer.json: {exc}")
+
+    if not php_requirement and composer_lock.exists():
+        try:
+            lock_data = json.loads(composer_lock.read_text(encoding="utf-8"))
+            platform = lock_data.get("platform") or {}
+            if isinstance(platform, dict):
+                php_requirement = platform.get("php")
+        except json.JSONDecodeError:
+            pass
+
+    def select_php_binary(requirement: Optional[str]) -> Optional[str]:
+        if not requirement:
+            return None
+        match = re.search(r"\d+\.\d+(?:\.\d+)?", requirement)
+        if not match:
+            return None
+        version = match.group(0)
+        parts = version.split(".")
+        major = parts[0]
+        minor = parts[1] if len(parts) > 1 else "0"
+        patch = parts[2] if len(parts) > 2 else None
+        candidates = []
+        if patch:
+            candidates.append(f"/usr/bin/php{major}.{minor}.{patch}")
+        candidates.extend([
+            f"/usr/bin/php{major}.{minor}",
+            f"/usr/bin/php{major}{minor}",
+        ])
+        for candidate in candidates:
+            if candidate and Path(candidate).exists():
+                return candidate
+        return None
+
+    desired_php = select_php_binary(php_requirement)
+    if desired_php:
+        try:
+            subprocess.run(
+                ["update-alternatives", "--set", "php", desired_php],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            notice(f"Switched PHP runtime to {desired_php} for Composer operations")
+        except subprocess.CalledProcessError as exc:
+            warning(f"Failed to switch PHP binary to {desired_php}: {exc.stderr or exc}")
+    else:
+        if php_requirement:
+            warning(f"Could not resolve PHP interpreter for requirement '{php_requirement}'")
+
     if not (workspace / ".git").exists():
         warning("Workspace is not a git repository; skipping durable branch operations")
         sync_status = "detached"
     else:
         sync_status = ensure_branch(workspace, branch_name, production_branch)
-
-    composer_json = workspace / "composer.json"
-    composer_lock = workspace / "composer.lock"
 
     if composer_json.exists():
         notice(f"composer.json located at {composer_json}")
