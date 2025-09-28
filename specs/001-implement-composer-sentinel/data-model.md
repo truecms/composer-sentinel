@@ -12,6 +12,7 @@
   - `unknown_severity` (array<UnknownSeverityItem>)
   - `warnings` (array<string> actionable guidance)
   - `status` (enum: `updated-pr`, `no-changes`, `blocked`)
+  - `registry_auth` (RegistryCredentials reference indicating whether authenticated pull succeeded)
 - **Relationships**:
   - Links to `DurableSecurityPullRequest` (one-to-one per run)
   - Links to `UnknownSeverityIssue` (optional, updates existing issue)
@@ -128,6 +129,7 @@
 - `SelfUpdateTask` and `AutomergeWorkflow` operate on separate branches but share the same release automation.
 - `DependencyUpdateSummary` rows are generated from `AdvisoryResolution` data during each `SentinelRun` and appended to `DurableSecurityPullRequest.detail_sections` for PR body rendering via `render_pr.py` and `templates/pr_body.md.tmpl`.
 - Durable PR title metadata (`DurableSecurityPullRequest.title`) is regenerated each run from `AdvisoryResolution` packages to maintain the `sec:` prefix contract without losing human edits when no updates occur.
+- `RegistryCredentials` (when present) are consumed at the beginning of each `SentinelRun` to authenticate Docker pulls in both Source and Target repositories.
 
 ## Entity: DependencyUpdateSummary
 - **Purpose**: Represents a single table row rendered in the durable PR detailing dependency updates.
@@ -139,3 +141,12 @@
   - `release_notes_url` (string URL pointing to upstream release notes or changelog)
   - `source_link` (string URL to Packagist package or compare diff)
   - `release_highlights` (string summarising key changes or security notes for reviewers)
+
+## Entity: RegistryCredentials
+- **Purpose**: Captures Docker registry login inputs supplied via GitHub Actions secrets.
+- **Fields**:
+  - `registry` (string hostname, e.g., `ghcr.io`)
+  - `username` (string; stored as secret reference in workflows)
+  - `password_secret` (string name of secret/token variable; actual value never stored)
+  - `authenticated` (boolean indicating whether login succeeded this run)
+  - `warning` (string optional message emitted when login skipped or failed)

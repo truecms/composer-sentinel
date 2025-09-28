@@ -51,6 +51,10 @@
 - [ ] **T037 [P]** Author failing integration test `/.tests/integration/test_durable_pr_title.py` asserting the durable PR title uses the `sec:` prefix and enumerates each updated package with its target version.
 - [ ] **T038** Extend `src/sentinel.sh` (or associated GitHub client helper) to compose and set the durable PR title according to the `sec:` convention, preserving existing title when no updates occur.
 - [ ] **T039** Document the PR title convention in `templates/pr_body.md.tmpl` comments and update any operator messaging (`src/render_pr.py`) to warn when the title diverges from the expected `sec:` format.
+- [ ] **T040 [P]** Author failing integration test `/.tests/integration/test_registry_auth.py` ensuring Sentinel logs into the configured Docker registry using environment variables and falls back to warnings when credentials are absent.
+- [ ] **T041** Implement registry authentication helper (e.g., `src/docker_auth.sh`) that reads `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, and `SENTINEL_DOCKER_PASSWORD`/`SENTINEL_DOCKER_TOKEN`, performing `docker login` before image pulls and sanitising logs.
+- [ ] **T042** Wire registry authentication into `entrypoint.sh`/workflow invocation paths so both Source and Target repositories attempt login prior to pulling the Sentinel image, emitting structured warnings on failure.
+- [ ] **T043** Update documentation (`README.md`, `specs/001-implement-composer-sentinel/quickstart.md`, workflow examples) with Source/Target terminology and Docker registry configuration instructions emphasising GitHub secrets over policy files.
 
 ## Dependencies
 - Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).
@@ -70,6 +74,10 @@
 - T037 depends on durable PR integration scaffolding from T008, renderer scaffolding from T015, and policy documentation from T021.
 - T038 depends on sentinel core orchestration (T012–T014) and GitHub client utilities (T022).
 - T039 depends on template updates (T021), renderer enhancements (T035), and title setting logic (T038).
+- T040 depends on integration scaffolding from T008 and Docker tooling from T001.
+- T041 depends on registry tests from T040 and sentinel orchestration (T012–T014).
+- T042 depends on registry helper (T041) and GitHub workflow integrations (T022).
+- T043 depends on implementation work (T041–T042) and documentation baselines (README.md, quickstart).
 - Polish tasks (T023–T028) run after core implementation.
 
 ## Parallel Execution Example

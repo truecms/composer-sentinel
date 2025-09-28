@@ -1,17 +1,10 @@
 <!--
 Sync Impact Report
-Version change: template → 1.0.0
+Version change: 1.0.0 → 1.1.0
 Modified principles (old → new):
-- (new) I. Security-Only Remediation
-- (new) II. Durable Security PR Flow
-- (new) III. Policy Traceability
-- (new) IV. Always-Green Automation
-- (new) V. Auditable Observability
+- Operational Constraints: Clarified Docker registry authentication expectations.
 Added sections:
-- Core Principles (fully populated)
-- Operational Constraints
-- Development Workflow & Quality Gates
-- Governance
+- Terminology (Source Repository vs Target Repository definitions)
 Removed sections: None
 Templates requiring updates:
 - ✅ .specify/templates/plan-template.md
@@ -20,6 +13,12 @@ Templates requiring updates:
 Follow-up TODOs: None
 -->
 # Composer Sentinel Constitution
+
+## Terminology
+
+- **Source Repository**: The `truecms/composer-sentinel` project (this repository). It contains the Sentinel action code, Docker image definition, documentation, and governance assets.
+- **Target Repository**: Any external repository that consumes the Sentinel action. Target repositories host Composer applications, supply policy files, and run the Sentinel and automerge workflows.
+- **Consumer** and **Target** are interchangeable; both refer to the repository integrating Sentinel. When documentation references "this repository" or "source repository," it refers to the Source Repository defined above.
 
 ## Core Principles
 
@@ -67,6 +66,7 @@ Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` a
 - A strict JSON schema under `schemas/` that fails fast when policy files change shape or include unsupported keys.
 - Documentation templates (PR body, issue body, policy comments) that remain self-explanatory and align with the current schema.
 - Composer version checks that enforce Composer ≥ 2.8.0 before attempting updates.
+- Container registry authentication that uses GitHub Actions secrets/variables (never policy files) so both Source and Target repositories can log into Docker registries before pulling Sentinel images, preventing anonymous rate limits.
 
 ## Development Workflow & Quality Gates
 
@@ -88,4 +88,4 @@ Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` a
 5. All dependent templates and runtime guidance MUST be updated within the same PR as the constitution change.
 6. Never change `docs/composer-sentinel-spec-v3.md` file unless explicitly asked by the user.
 
-**Version**: 1.0.0 | **Ratified**: 2025-09-27 | **Last Amended**: 2025-09-27
+**Version**: 1.1.0 | **Ratified**: 2025-09-27 | **Last Amended**: 2025-09-28

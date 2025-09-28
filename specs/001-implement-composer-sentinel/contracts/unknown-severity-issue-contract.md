@@ -1,7 +1,7 @@
 # Contract: Unknown Severity Escalation Issue
 
 ## Purpose
-Ensure Composer Sentinel consolidates advisories lacking severity into a maintained GitHub issue aligned with constitution principles.
+Ensure Composer Sentinel consolidates advisories lacking severity into a maintained GitHub issue aligned with constitution principles inside the Target Repository (consumer).
 
 ## Issue Metadata
 - **Title**: `composer-sentinel: advisories with unknown severity - <Replace with Package Name>`

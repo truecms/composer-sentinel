@@ -2,6 +2,11 @@
 
 Composer Sentinel is a Docker-based GitHub Action that performs security-only Composer remediations, maintains a durable security pull request, and keeps pipelines green by surfacing actionable warnings instead of failing workflows. The repository also ships an optional auto-merge entrypoint and self-update helper so security updates stay on track without human babysitting.
 
+## Terminology
+- **Source Repository**: This project (`truecms/composer-sentinel`). It contains the Sentinel action code, Docker image, documentation, and governance artifacts.
+- **Target Repository**: Any repository that consumes the Sentinel action. Target repositories host Composer applications, `.github/composer-sentinel.yml`, and the Sentinel/automerge workflows.
+- Both docs and contracts use "consumer" and "target" interchangeably; they always refer to the Target Repository defined above.
+
 ## Why Sentinel?
 - **Security-only focus** – updates Composer dependencies only when advisories or abandoned packages are flagged.
 - **Durable security PR** – maintains a single branch (e.g. `deps/<repo>`) that is rebased from production before every lockfile change.
@@ -38,8 +43,18 @@ templates/
 ## Prerequisites
 - GitHub repository with Composer-managed project and branch protection on your production branch (e.g. `main`).
 - GitHub Actions permissions to create/update PRs, issues, workflow files, and trigger downstream pipelines (`contents: write`, `pull_requests: write`, `issues: write`, `workflows: write`).
-- Secrets: `SENTINEL_GIT_NAME`, `SENTINEL_GIT_EMAIL` for commit authorship, plus `COMPOSER_SENTINEL_TOKEN` (PAT or GitHub App token with `repo` + `workflow` scopes) used to push the durable PR as an authorized user.
+- Secrets (Target Repository): `SENTINEL_GIT_NAME`, `SENTINEL_GIT_EMAIL`, `COMPOSER_SENTINEL_TOKEN`, and container registry credentials `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, plus either `SENTINEL_DOCKER_PASSWORD` or `SENTINEL_DOCKER_TOKEN`.
+- Secrets/variables (Source Repository): mirror the `SENTINEL_DOCKER_*` secrets so CI workflows that build/publish the Sentinel Docker image authenticate before pulling or pushing. Do **not** commit these credentials or store them in policy files.
 - Recommended: declare your PHP runtime in `composer.json` (`"config": { "platform": { "php": "8.3.12" } }`) so Sentinel can match the interpreter before running `composer audit`.
+
+## Container Registry Authentication
+Sentinel pulls its Docker image at runtime. To avoid anonymous registry limits and to support private registries:
+
+1. Create a registry user or PAT with the minimum required scopes (`read:packages` for GHCR; add `write:packages` for Source Repository CI that publishes images).
+2. Store credentials as GitHub Actions secrets named `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, and `SENTINEL_DOCKER_PASSWORD` (or `SENTINEL_DOCKER_TOKEN`). Add them to both the Source Repository and every Target Repository.
+3. Workflows must reference these secrets in the `env` block (examples below). Sentinel will perform `docker login` automatically during runtime.
+4. If credentials are missing, Sentinel will emit a warning (while continuing) so teams understand rate-limit risk.
+5. Never embed registry credentials inside `.github/composer-sentinel.yml` or other committed files.
 
 ## Policy Configuration
 Create `.github/composer-sentinel.yml` in each consumer repository. Key sections include:
@@ -87,10 +102,11 @@ self_update:
   branch_prefix: "deps/update-action/"
   workflow_glob: ".github/workflows/*.yml"
 ```
+> ⚠️ Registry credentials (`SENTINEL_DOCKER_*`) stay in GitHub Actions secrets for both Source and Target repositories; never commit them or add them to policy files.
 
 Refer to `schemas/policy.schema.json` for the exhaustive list of fields. The Sentinel run fails fast (but exits zero) when validation errors are detected and prints actionable schema pointers.
 
-## Using Sentinel in Another Repository
+## Using Sentinel in Another Repository (Target Repository)
 1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).
 2. **Reference by branch/commit** – while testing, pin to the feature branch or commit SHA:
    ```yaml
@@ -135,6 +151,9 @@ jobs:
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
           SENTINEL_GIT_NAME: "Security Bot"
           SENTINEL_GIT_EMAIL: "security-bot@example.com"
+          SENTINEL_DOCKER_REGISTRY: ${{ secrets.SENTINEL_DOCKER_REGISTRY }}
+          SENTINEL_DOCKER_USERNAME: ${{ secrets.SENTINEL_DOCKER_USERNAME }}
+          SENTINEL_DOCKER_PASSWORD: ${{ secrets.SENTINEL_DOCKER_PASSWORD }}
 ```
 
 ### Example Automerge Workflow
@@ -161,6 +180,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+          SENTINEL_DOCKER_REGISTRY: ${{ secrets.SENTINEL_DOCKER_REGISTRY }}
+          SENTINEL_DOCKER_USERNAME: ${{ secrets.SENTINEL_DOCKER_USERNAME }}
+          SENTINEL_DOCKER_PASSWORD: ${{ secrets.SENTINEL_DOCKER_PASSWORD }}
 ```
 
 ## Local & Pre-Release Testing

@@ -23,7 +23,7 @@ paths:
               properties:
                 repo:
                   type: string
-                  description: "owner/name of target repo"
+                  description: "owner/name of the Target Repository (consumer) integrating Sentinel"
                 run_id:
                   type: string
                   description: "GitHub Actions run identifier"
