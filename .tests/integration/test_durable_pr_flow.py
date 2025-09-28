@@ -25,7 +25,7 @@ def test_durable_pr_flow_updates_branch_and_summary(tmp_path):
 
     payload = json.loads(result.stdout)
 
-    assert payload["pr"]["branch"].startswith("security/"), payload["pr"]
+    assert payload["pr"]["branch"].startswith("deps/"), payload["pr"]
     assert payload["pr"]["status"] == "updated"
     assert payload["summary"]["resolved"], "Expected at least one resolved advisory"
     first_resolved = payload["summary"]["resolved"][0]
