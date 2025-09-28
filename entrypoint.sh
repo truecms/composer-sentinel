@@ -10,6 +10,10 @@ else
   export COMPOSER_SENTINEL_ROOT="${SCRIPT_DIR}"
 fi
 
+if [[ -n "${GITHUB_WORKSPACE:-}" ]]; then
+  git config --global --add safe.directory "${GITHUB_WORKSPACE}" >/dev/null 2>&1 || true
+fi
+
 resolve_script() {
   local name="$1"
   local host_path="${HOST_SRC_DIR}/${name}.sh"
@@ -232,28 +236,43 @@ def perform_run() -> Outcome:
         except json.JSONDecodeError:
             pass
 
+    def list_php_alternatives() -> List[str]:
+        try:
+            proc = subprocess.run(
+                ["update-alternatives", "--list", "php"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        except subprocess.CalledProcessError:
+            return []
+
+    php_alternatives = list_php_alternatives()
+
     def select_php_binary(requirement: Optional[str]) -> Optional[str]:
-        if not requirement:
-            return None
-        match = re.search(r"\d+\.\d+(?:\.\d+)?", requirement)
-        if not match:
-            return None
-        version = match.group(0)
-        parts = version.split(".")
-        major = parts[0]
-        minor = parts[1] if len(parts) > 1 else "0"
-        patch = parts[2] if len(parts) > 2 else None
-        candidates = []
-        if patch:
-            candidates.append(f"/usr/bin/php{major}.{minor}.{patch}")
-        candidates.extend([
-            f"/usr/bin/php{major}.{minor}",
-            f"/usr/bin/php{major}{minor}",
-        ])
-        for candidate in candidates:
-            if candidate and Path(candidate).exists():
-                return candidate
-        return None
+        if requirement:
+            match = re.search(r"\d+\.\d+(?:\.\d+)?", requirement)
+            if match:
+                version = match.group(0)
+                parts = version.split(".")
+                major = parts[0]
+                minor = parts[1] if len(parts) > 1 else "0"
+                patch = parts[2] if len(parts) > 2 else None
+                candidates = []
+                if patch:
+                    candidates.append(f"/usr/bin/php{major}.{minor}.{patch}")
+                candidates.extend([
+                    f"/usr/bin/php{major}.{minor}",
+                    f"/usr/bin/php{major}{minor}",
+                ])
+                for candidate in candidates:
+                    if candidate and (candidate in php_alternatives or Path(candidate).exists()):
+                        return candidate
+                for alternative in php_alternatives:
+                    if re.search(fr"php{major}\.?(?:{minor})?", alternative):
+                        return alternative
+        return php_alternatives[0] if php_alternatives else None
 
     desired_php = select_php_binary(php_requirement)
     if desired_php:
