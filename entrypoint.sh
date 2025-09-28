@@ -263,7 +263,13 @@ def perform_run() -> Outcome:
         return None
 
     policy_branch = extract_branch(policy_data)
+    if policy_branch:
+        notice(
+            f"Policy {policy_input} specifies production branch '{policy_branch}'"
+        )
     branch_prefix = extract_branch_prefix(policy_data) or "security/"
+    if branch_prefix:
+        notice(f"Using durable branch prefix '{branch_prefix}'")
 
     production_branch = (
         os.environ.get("INPUT_PRODUCTION_BRANCH")
