@@ -31,14 +31,15 @@
 - [X] **T017** Implement policy validation CLI in `src/validate_policy.py` and update `schemas/policy.schema.json` to enforce strict configuration.
 - [X] **T018** Implement Renovate guard detection and messaging in `src/renovate_guard.sh`, integrating with sentinel flow to warn or exit cleanly.
 - [X] **T019** Implement auto-merge workflow logic in `src/automerge.sh`, honouring required checks and merge policies.
-- **T020** Implement self-update capability in `src/self_update.py` to update consumer workflows while respecting major pinning.
-- **T021** Update `templates/pr_body.md.tmpl` to include structured sections for resolved, skipped, and unknown advisories with append-only behaviour.
+- [X] **T020** Implement self-update capability in `src/self_update.py` to update consumer workflows while respecting major pinning.
+- [X] **T021** Update `templates/pr_body.md.tmpl` to include structured sections for resolved, skipped, and unknown advisories with append-only behaviour.
 - **T022** Ensure GitHub client utilities in `src/render_pr.py`/`src/null_severity_issue.sh` handle pagination, retries, and rate limits per observability requirements.
 - **T023 [P]** Add unit tests for logging and GitHub annotation formatting in `/.tests/unit/test_logging.py`.
 - **T024 [P]** Add unit tests for policy validation edge cases in `/.tests/unit/test_policy_validator.py`.
 - **T025** Add performance regression script `/.tests/perf/test_large_lockfile.sh` simulating large composer.lock updates to ensure run completes within 10 minutes.
 - **T026 [P]** Update `docs/composer-sentinel-spec-v3.md` and `/Users/ivan/websites/sites/composer-sentinel/specs/001-implement-composer-sentinel/quickstart.md` with any behavioural deltas discovered during implementation.
-- **T027** Final verification task: run full Sentinel + Automerge workflows in a dry-run environment, confirm integration tests pass, and document outcomes in the durable PR description.
+- **T027** Add GitHub Actions workflow `.github/workflows/tests.yml` installing bats and running contract/integration/unit test suites on push and PR.
+- **T028** Final verification task: run full Sentinel + Automerge workflows in a dry-run environment, confirm integration tests pass, and document outcomes in the durable PR description.
 
 ## Dependencies
 - Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).
@@ -49,7 +50,7 @@
 - T018 depends on T012; T019 depends on durable PR readiness (T012–T015).
 - T020 depends on policy validation (T017) and durable PR flow (T012).
 - T022 requires preceding GitHub interactions from T015–T019.
-- Polish tasks (T023–T027) run after core implementation.
+- Polish tasks (T023–T028) run after core implementation.
 
 ## Parallel Execution Example
 ```
