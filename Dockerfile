@@ -12,6 +12,8 @@ RUN apt-get update \
         ca-certificates \
         php-cli \
         php-zip \
+        php-xml \
+        php-curl \
         unzip \
     && rm -rf /var/lib/apt/lists/*
 
