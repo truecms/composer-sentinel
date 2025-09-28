@@ -64,6 +64,12 @@ truecms/composer-sentinel/
   README.md
 ```
 
+### Implementation updates (2025-09-28)
+- `src/render_pr.py update-pr` now performs PR body updates via a shared GitHub client that automatically retries on 5xx errors, respects `Retry-After`/rate-limit headers, and paginates through linked responses before appending the latest Sentinel section. The CLI falls back to `GITHUB_TOKEN` and `GITHUB_API_URL` environment variables.
+- `src/null_severity_issue.sh sync` consumes the same client to create or update the consolidated unknown-severity issue, following pagination to locate existing issues with the `composer-sentinel:unknown-severity` label and offering a `--dry-run` preview.
+- `.tests/perf/test_large_lockfile.sh` executes a high-volume Sentinel run (2,000 advisories) and fails if runtime exceeds the ten minute SLO, providing a repeatable performance guardrail.
+- `.github/workflows/tests.yml` runs contract, integration, unit, and performance checks on every push/PR so CI catches regressions before release.
+
 ---
 
 ## policy file

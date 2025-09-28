@@ -33,13 +33,13 @@
 - [X] **T019** Implement auto-merge workflow logic in `src/automerge.sh`, honouring required checks and merge policies.
 - [X] **T020** Implement self-update capability in `src/self_update.py` to update consumer workflows while respecting major pinning.
 - [X] **T021** Update `templates/pr_body.md.tmpl` to include structured sections for resolved, skipped, and unknown advisories with append-only behaviour.
-- **T022** Ensure GitHub client utilities in `src/render_pr.py`/`src/null_severity_issue.sh` handle pagination, retries, and rate limits per observability requirements.
-- **T023 [P]** Add unit tests for logging and GitHub annotation formatting in `/.tests/unit/test_logging.py`.
-- **T024 [P]** Add unit tests for policy validation edge cases in `/.tests/unit/test_policy_validator.py`.
-- **T025** Add performance regression script `/.tests/perf/test_large_lockfile.sh` simulating large composer.lock updates to ensure run completes within 10 minutes.
-- **T026 [P]** Update `docs/composer-sentinel-spec-v3.md` and `/Users/ivan/websites/sites/composer-sentinel/specs/001-implement-composer-sentinel/quickstart.md` with any behavioural deltas discovered during implementation.
-- **T027** Add GitHub Actions workflow `.github/workflows/tests.yml` installing bats and running contract/integration/unit test suites on push and PR.
-- **T028** Final verification task: run full Sentinel + Automerge workflows in a dry-run environment, confirm integration tests pass, and document outcomes in the durable PR description.
+- [X] **T022** Ensure GitHub client utilities in `src/render_pr.py`/`src/null_severity_issue.sh` handle pagination, retries, and rate limits per observability requirements.
+- [X] **T023 [P]** Add unit tests for logging and GitHub annotation formatting in `/.tests/unit/test_logging.py`.
+- [X] **T024 [P]** Add unit tests for policy validation edge cases in `/.tests/unit/test_policy_validator.py`.
+- [X] **T025** Add performance regression script `/.tests/perf/test_large_lockfile.sh` simulating large composer.lock updates to ensure run completes within 10 minutes.
+- [X] **T026 [P]** Update `docs/composer-sentinel-spec-v3.md` and `/Users/ivan/websites/sites/composer-sentinel/specs/001-implement-composer-sentinel/quickstart.md` with any behavioural deltas discovered during implementation.
+- [X] **T027** Add GitHub Actions workflow `.github/workflows/tests.yml` installing bats and running contract/integration/unit test suites on push and PR.
+- [X] **T028** Final verification task: run full Sentinel + Automerge workflows in a dry-run environment, confirm integration tests pass, and document outcomes in the durable PR description.
 
 ## Dependencies
 - Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).
