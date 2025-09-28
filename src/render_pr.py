@@ -1,18 +1,247 @@
 #!/usr/bin/env python3
-"""Utilities for rendering Composer Sentinel pull request summaries."""
+"""Utilities for rendering Composer Sentinel pull request summaries and updating GitHub."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 ResolvedEntry = Dict[str, str]
 SkippedEntry = Dict[str, str]
 UnknownEntry = Dict[str, str]
+
+
+class GitHubError(RuntimeError):
+    """Raised when a GitHub API request fails permanently."""
+
+    def __init__(self, status: int, message: str, headers: Optional[Dict[str, str]] = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.headers = headers or {}
+
+    def __str__(self) -> str:  # pragma: no cover - trivial
+        return f"GitHubError(status={self.status}, message={super().__str__()})"
+
+
+@dataclass
+class GitHubResponse:
+    status: int
+    headers: Dict[str, str]
+    data: Any
+    text: str
+
+
+class GitHubClient:
+    """Minimal GitHub REST client with retry, pagination, and rate-limit awareness."""
+
+    def __init__(
+        self,
+        *,
+        token: str,
+        api_url: str = "https://api.github.com",
+        max_retries: int = 4,
+        backoff_factor: float = 1.5,
+        user_agent: str = "composer-sentinel/1.0",
+    ) -> None:
+        if not token:
+            raise ValueError("GitHub token is required")
+        self._token = token
+        self._api_url = api_url.rstrip("/")
+        self._max_retries = max(1, max_retries)
+        self._backoff_factor = backoff_factor
+        self._user_agent = user_agent
+
+    # ---------------------------------------------------------------------
+    # Public helpers
+    # ---------------------------------------------------------------------
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        data: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> GitHubResponse:
+        url = self._build_url(path, params=params)
+        payload_bytes: Optional[bytes] = None
+        req_headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": self._user_agent,
+            "Authorization": f"Bearer {self._token}",
+        }
+        if headers:
+            req_headers.update(headers)
+
+        if data is not None:
+            payload_bytes = json.dumps(data).encode("utf-8")
+            req_headers.setdefault("Content-Type", "application/json")
+
+        attempt = 0
+        while True:
+            request = urllib.request.Request(url, data=payload_bytes, method=method.upper())
+            for name, value in req_headers.items():
+                request.add_header(name, value)
+
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    text = response.read().decode("utf-8")
+                    parsed = json.loads(text) if text else None
+                    headers_dict = {key: value for key, value in response.getheaders()}
+                    self._emit_rate_limit_notice(headers_dict)
+                    return GitHubResponse(
+                        status=response.getcode(),
+                        headers=headers_dict,
+                        data=parsed,
+                        text=text,
+                    )
+            except urllib.error.HTTPError as exc:
+                status = exc.code
+                headers_dict = {key: value for key, value in (exc.headers or {}).items()}
+                body = exc.read().decode("utf-8", "ignore")
+                should_retry = self._should_retry(status, headers_dict, attempt)
+                if should_retry and attempt < self._max_retries - 1:
+                    wait_seconds = self._compute_wait_seconds(status, headers_dict, attempt)
+                    time.sleep(wait_seconds)
+                    attempt += 1
+                    continue
+                raise GitHubError(status, body or exc.reason, headers_dict) from None
+            except urllib.error.URLError as exc:  # pragma: no cover - network failures are rare in tests
+                if attempt >= self._max_retries - 1:
+                    raise GitHubError(0, f"Network error: {exc.reason}") from None
+                wait_seconds = self._compute_wait_seconds(0, {}, attempt)
+                time.sleep(wait_seconds)
+                attempt += 1
+
+    def paginate(
+        self,
+        path: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Iterator[List[Any]]:
+        next_url: Optional[str] = self._build_url(path, params=params)
+        while next_url:
+            response = self.request("GET", next_url)
+            data = response.data or []
+            if not isinstance(data, list):
+                data = [data]
+            yield data
+            next_url = self._extract_next_link(response.headers.get("Link"))
+
+    # Convenience wrappers -------------------------------------------------
+    def get_pull_request(self, repo: str, number: int) -> Dict[str, Any]:
+        return self.request("GET", f"/repos/{repo}/pulls/{number}").data or {}
+
+    def update_pull_request_body(self, repo: str, number: int, body: str) -> Dict[str, Any]:
+        response = self.request(
+            "PATCH",
+            f"/repos/{repo}/pulls/{number}",
+            data={"body": body},
+        )
+        return response.data or {}
+
+    def get_issue(self, repo: str, number: int) -> Dict[str, Any]:
+        return self.request("GET", f"/repos/{repo}/issues/{number}").data or {}
+
+    def update_issue(self, repo: str, number: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return (
+            self.request("PATCH", f"/repos/{repo}/issues/{number}", data=payload).data
+            or {}
+        )
+
+    def create_issue(self, repo: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return (
+            self.request("POST", f"/repos/{repo}/issues", data=payload).data
+            or {}
+        )
+
+    def iter_issues(self, repo: str, **params: Any) -> Iterator[Dict[str, Any]]:
+        params.setdefault("per_page", 100)
+        for page in self.paginate(f"/repos/{repo}/issues", params=params):
+            for issue in page:
+                if isinstance(issue, dict):
+                    yield issue
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+    def _build_url(self, path: str, params: Optional[Dict[str, Any]] = None) -> str:
+        base = path
+        if not path.startswith("http://") and not path.startswith("https://"):
+            base = f"{self._api_url}/{path.lstrip('/')}"
+        if params:
+            query = urllib.parse.urlencode(params, doseq=True)
+            delimiter = "&" if urllib.parse.urlparse(base).query else "?"
+            base = f"{base}{delimiter}{query}"
+        return base
+
+    def _should_retry(self, status: int, headers: Dict[str, str], attempt: int) -> bool:
+        if status in {500, 502, 503, 504, 429}:
+            return True
+        if status == 403 and headers.get("X-RateLimit-Remaining") == "0":
+            return True
+        return False
+
+    def _compute_wait_seconds(
+        self, status: int, headers: Dict[str, str], attempt: int
+    ) -> float:
+        backoff = self._backoff_factor * (2 ** attempt)
+        if status in {403, 429}:
+            reset = headers.get("X-RateLimit-Reset") or headers.get("Retry-After")
+            if reset:
+                try:
+                    reset_int = int(float(reset))
+                    now = int(time.time())
+                    if reset_int > now:
+                        return max(reset_int - now, backoff)
+                except ValueError:  # pragma: no cover - defensive
+                    pass
+        return backoff
+
+    def _extract_next_link(self, link_header: Optional[str]) -> Optional[str]:
+        if not link_header:
+            return None
+        parts = [part.strip() for part in link_header.split(",")]
+        for part in parts:
+            if '; rel="next"' in part:
+                url_part = part.split(";", 1)[0].strip()
+                if url_part.startswith("<") and url_part.endswith(">"):
+                    return url_part[1:-1]
+        return None
+
+    def _emit_rate_limit_notice(self, headers: Dict[str, str]) -> None:
+        remaining = headers.get("X-RateLimit-Remaining")
+        limit = headers.get("X-RateLimit-Limit")
+        if remaining is None or limit is None:
+            return
+        try:
+            remaining_int = int(remaining)
+            limit_int = int(limit)
+        except ValueError:  # pragma: no cover - defensive
+            return
+        if remaining_int <= max(1, limit_int // 20):
+            reset = headers.get("X-RateLimit-Reset")
+            reset_str = ""
+            if reset:
+                try:
+                    reset_time = datetime.fromtimestamp(int(reset), tz=timezone.utc)
+                    reset_str = f" (resets {reset_time.isoformat()})"
+                except ValueError:  # pragma: no cover - defensive
+                    pass
+            print(
+                f"::warning::GitHub rate limit nearly exhausted ({remaining_int}/{limit_int}){reset_str}",
+                file=sys.stderr,
+            )
 
 
 def build_pr_tables(
@@ -92,16 +321,16 @@ def render_run_section(
         tables.get("unknown", ""),
     ]
 
-    annotations = [item for item in annotations if item]
-    warnings = [item for item in warnings if item]
+    annotations_list = [item for item in annotations if item]
+    warnings_list = [item for item in warnings if item]
 
-    if annotations:
+    if annotations_list:
         lines.extend(["", "### Annotations"])
-        lines.extend(f"- {item}" for item in annotations)
+        lines.extend(f"- {item}" for item in annotations_list)
 
-    if warnings:
+    if warnings_list:
         lines.extend(["", "### Warnings"])
-        lines.extend(f"- {item}" for item in warnings)
+        lines.extend(f"- {item}" for item in warnings_list)
 
     return "\n".join(lines).strip()
 
@@ -129,6 +358,15 @@ class _TablesArgs:
     input_path: Path
 
 
+@dataclass
+class _UpdateArgs:
+    input_path: Path
+    repo: str
+    pr_number: int
+    token: Optional[str]
+    api_url: Optional[str]
+
+
 def _render_table(headers: List[str], rows: List[List[str]]) -> str:
     """Create a markdown table from the provided rows."""
 
@@ -142,11 +380,11 @@ def _render_table(headers: List[str], rows: List[List[str]]) -> str:
     return "\n".join([header_line, separator_line, *rendered_rows])
 
 
-def _load_json(path: Path) -> Dict[str, object]:
-    return json.loads(path.read_text())
+def _load_json(path: Path) -> Dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _infer_lists(data: Dict[str, object]) -> Dict[str, List[Dict[str, str]]]:
+def _infer_lists(data: Dict[str, Any]) -> Dict[str, List[Dict[str, str]]]:
     summary = data.get("summary")
     if isinstance(summary, dict):
         resolved = summary.get("resolved", [])
@@ -194,7 +432,7 @@ def _cmd_append(args: _AppendArgs) -> None:
         or datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat()
     )
 
-    annotations = []
+    annotations: List[str] = []
     summary = data.get("summary")
     if isinstance(summary, dict):
         annotations = summary.get("annotations", []) or []
@@ -211,10 +449,80 @@ def _cmd_append(args: _AppendArgs) -> None:
 
     existing_body = ""
     if args.existing_path and args.existing_path.exists():
-        existing_body = args.existing_path.read_text()
+        existing_body = args.existing_path.read_text(encoding="utf-8")
 
     new_body = append_run_section(existing_body, section)
     print(new_body)
+
+
+def _cmd_update_pr(args: _UpdateArgs) -> None:
+    data = _load_json(args.input_path)
+    lists = _infer_lists(data)
+    tables = build_pr_tables(lists["resolved"], lists["skipped"], lists["unknown"])
+
+    run_id = (
+        str(data.get("run_id"))
+        or str(data.get("summary", {}).get("run_id"))
+        or "unknown-run"
+    )
+
+    timestamp = data.get("timestamp") or data.get("meta", {}).get("timestamp")
+
+    annotations: List[str] = []
+    summary = data.get("summary")
+    if isinstance(summary, dict):
+        annotations = summary.get("annotations", []) or []
+
+    warnings = data.get("warnings", []) or []
+
+    section = render_run_section(
+        run_id=run_id,
+        timestamp=timestamp,
+        tables=tables,
+        annotations=annotations,
+        warnings=warnings,
+    )
+
+    client = _github_client_from_env(token=args.token, api_url=args.api_url)
+
+    try:
+        pr = client.get_pull_request(args.repo, args.pr_number)
+    except GitHubError as exc:
+        print(
+            f"::error::Failed to load pull request #{args.pr_number}: {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    existing_body = pr.get("body") or ""
+    new_body = append_run_section(existing_body, section)
+
+    if new_body.strip() == existing_body.strip():
+        print("::notice::No changes detected for pull request body; skipping update.")
+        print(json.dumps({"status": "noop", "body_length": len(existing_body)}))
+        return
+
+    try:
+        client.update_pull_request_body(args.repo, args.pr_number, new_body)
+    except GitHubError as exc:
+        print(
+            f"::error::Failed to update pull request #{args.pr_number}: {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    print(json.dumps({"status": "updated", "body_length": len(new_body)}))
+
+
+def _github_client_from_env(
+    *, token: Optional[str], api_url: Optional[str]
+) -> GitHubClient:
+    resolved_token = token or os.environ.get("GITHUB_TOKEN")
+    if not resolved_token:
+        raise SystemExit("GITHUB_TOKEN or --token is required for GitHub operations")
+
+    resolved_api = api_url or os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+    return GitHubClient(token=resolved_token, api_url=resolved_api)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -237,6 +545,29 @@ def _build_parser() -> argparse.ArgumentParser:
     append_parser.set_defaults(
         func=lambda ns: _cmd_append(
             _AppendArgs(ns.input_path, ns.existing_path)
+        )
+    )
+
+    update_parser = subcommands.add_parser(
+        "update-pr",
+        help="Append the latest run section and push it to GitHub via the REST API",
+    )
+    update_parser.add_argument("--input", required=True, type=Path, dest="input_path")
+    update_parser.add_argument("--repo", required=True, help="owner/repo identifier")
+    update_parser.add_argument(
+        "--pr-number", required=True, type=int, dest="pr_number"
+    )
+    update_parser.add_argument("--token", required=False)
+    update_parser.add_argument("--api-url", required=False)
+    update_parser.set_defaults(
+        func=lambda ns: _cmd_update_pr(
+            _UpdateArgs(
+                input_path=ns.input_path,
+                repo=ns.repo,
+                pr_number=ns.pr_number,
+                token=ns.token,
+                api_url=ns.api_url,
+            )
         )
     )
 
