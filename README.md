@@ -9,6 +9,7 @@ Composer Sentinel is a Docker-based GitHub Action that performs security-only Co
 - **Always green workflows** – exits zero and emits `::warning::` annotations when manual follow-up is required (merge conflicts, policy exclusions, rate limits, etc.).
 - **Observability & traceability** – appends structured summaries to the durable PR and maintains a single "unknown severity" escalation issue.
 - **Automerge & self-update** – optional entrypoints merge the security PR when checks succeed and keep consumer workflows pinned to approved versions.
+- **Runtime awareness** – detects the repository’s `config.platform.php` (or lockfile platform entry) and switches the container PHP binary before running `composer audit` so the audit mirrors production.
 
 ## Repository Layout
 ```
@@ -38,6 +39,7 @@ templates/
 - GitHub repository with Composer-managed project and branch protection on your production branch (e.g. `main`).
 - GitHub Actions permissions to create/update PRs, issues, and workflow files (`contents: write`, `pull_requests: write`, `issues: write`).
 - Optional secrets: `SENTINEL_GIT_NAME`, `SENTINEL_GIT_EMAIL` for commit authorship.
+- Recommended: declare your PHP runtime in `composer.json` (`"config": { "platform": { "php": "8.3.12" } }`) so Sentinel can match the interpreter before running `composer audit`.
 
 ## Policy Configuration
 Create `.github/composer-sentinel.yml` in each consumer repository. Key sections include:
