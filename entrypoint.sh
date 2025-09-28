@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 HOST_SRC_DIR="${SCRIPT_DIR}/src"
 CONTAINER_SRC_DIR="/workspace/src"
+export COMPOSER_SENTINEL_ROOT="${SCRIPT_DIR}"
 
 resolve_script() {
   local name="$1"
@@ -39,142 +40,353 @@ has_flag() {
 create_sentinel_request() {
   local output="$1"
   python3 - "$output" <<'PY'
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Dict, List, Optional
 
-output_path = Path(os.environ.get("SENTINEL_REQUEST_PATH"))
-workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
-composer_json = workspace / "composer.json"
-composer_lock = workspace / "composer.lock"
-policy_input = os.environ.get("INPUT_POLICY_PATH", ".github/composer-sentinel.yml")
-policy_path = (workspace / policy_input).resolve()
+ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
+SRC_DIR = ROOT_DIR / "src"
+sys.path.insert(0, str(SRC_DIR))
 
-import hashlib
+from render_pr import GitHubClient  # type: ignore
 
-policy_hash = ""
-if policy_path.exists():
-    policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest()
-    print(f"::notice::Policy file detected at {policy_path}", file=sys.stderr, flush=True)
-else:
-    print(f"::warning::Policy file not found at {policy_path}; proceeding with defaults", file=sys.stderr, flush=True)
 
-if composer_json.exists():
-    json_hash = hashlib.sha256(composer_json.read_bytes()).hexdigest()
-    print(f"::notice::composer.json located at {composer_json} (sha256 {json_hash[:12]}…)", file=sys.stderr, flush=True)
-else:
-    print("::warning::composer.json not found; composer audit will be skipped", file=sys.stderr, flush=True)
+def notice(message: str) -> None:
+    print(f"::notice::{message}", file=sys.stderr, flush=True)
 
-packages_versions = {}
-if composer_lock.exists():
+
+def warning(message: str) -> None:
+    print(f"::warning::{message}", file=sys.stderr, flush=True)
+
+
+def run(cmd: List[str], *, cwd: Path, check: bool = False, capture_output: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=str(cwd), check=check, capture_output=capture_output, text=True)
+
+
+def load_lock_versions(lock_path: Path) -> Dict[str, str]:
+    versions: Dict[str, str] = {}
+    if not lock_path.exists():
+        warning("composer.lock not found; version mapping unavailable")
+        return versions
     try:
-        lock_data = json.loads(composer_lock.read_text(encoding="utf-8"))
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
         for section in ("packages", "packages-dev"):
-            for pkg in lock_data.get(section, []) or []:
+            for pkg in data.get(section, []) or []:
                 name = pkg.get("name")
                 version = (pkg.get("version") or "").lstrip("v")
                 if name:
-                    packages_versions[name] = version
-        lock_hash = hashlib.sha256(composer_lock.read_bytes()).hexdigest()
-        print(f"::notice::composer.lock located at {composer_lock} (sha256 {lock_hash[:12]}…)", file=sys.stderr, flush=True)
+                    versions[name] = version
     except json.JSONDecodeError as exc:
-        print(f"::warning::Failed to parse composer.lock: {exc}", file=sys.stderr, flush=True)
-else:
-    print("::warning::composer.lock not found; version mapping unavailable", file=sys.stderr, flush=True)
+        warning(f"Failed to parse composer.lock: {exc}")
+    return versions
 
-run_id = os.environ.get("GITHUB_RUN_ID", "0")
-repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
-production_branch = os.environ.get("INPUT_PRODUCTION_BRANCH", "main")
-allow_self_update = os.environ.get("INPUT_ALLOW_SELF_UPDATE", "false").lower() == "true"
-renovate_mode = os.environ.get("INPUT_RENOVATE_GUARD_MODE", "off")
 
-try:
-    composer_version = subprocess.check_output(["composer", "--version"], text=True).strip()
-except Exception:  # pragma: no cover
-    composer_version = None
-    print("::warning::Composer executable not available; audit skipped", file=sys.stderr, flush=True)
+def parse_audit(raw: str) -> Dict[str, Dict[str, str]]:
+    advisories: Dict[str, Dict[str, str]] = {}
+    if not raw:
+        return advisories
+    data = json.loads(raw)
+    for package, entries in (data.get("advisories") or {}).items():
+        if not entries:
+            continue
+        entry = entries[0]
+        advisories[package] = {
+            "advisory_id": entry.get("advisoryId") or entry.get("cve") or "unknown-advisory",
+            "severity": (entry.get("severity") or "unknown") or "unknown",
+            "title": entry.get("title") or entry.get("link") or "",
+            "recommended": entry.get("patchedVersions")
+            or entry.get("fixVersion")
+            or entry.get("resolvedIn")
+            or entry.get("affectedVersions")
+            or "",
+        }
+    return advisories
 
-advisories_list = []
-skipped_list = []
-unknown_list = []
 
-if composer_json.exists() and composer_version:
-    try:
-        completed = subprocess.run(
-            ["composer", "audit", "--format=json", "--locked"],
-            cwd=str(workspace),
+@dataclass
+class Outcome:
+    resolved: List[Dict]
+    skipped: List[Dict]
+    unknown: List[Dict]
+    branch: str
+    pr_number: Optional[int]
+    pr_url: Optional[str]
+    pr_status: str
+    sync_status: str
+    composer_version: Optional[str]
+
+
+def ensure_branch(workspace: Path, branch_name: str, production_branch: str) -> str:
+    sync_status = "clean"
+    run(["git", "fetch", "origin", production_branch], cwd=workspace, check=True)
+    existing = run(["git", "ls-remote", "--heads", "origin", branch_name], cwd=workspace, capture_output=True)
+    if existing.stdout.strip():
+        run(["git", "fetch", "origin", branch_name], cwd=workspace, check=True)
+        run(["git", "checkout", "-B", branch_name, f"origin/{branch_name}"], cwd=workspace, check=True)
+        rebased = run(["git", "rebase", f"origin/{production_branch}"], cwd=workspace)
+        if rebased.returncode != 0:
+            warning("Rebase encountered conflicts; aborting rebase and marking conflict status")
+            run(["git", "rebase", "--abort"], cwd=workspace)
+            sync_status = "conflict"
+    else:
+        run(["git", "checkout", "-B", branch_name, f"origin/{production_branch}"], cwd=workspace, check=True)
+    return sync_status
+
+
+def configure_git_identity(workspace: Path) -> None:
+    run(
+        ["git", "config", "user.name", os.environ.get("SENTINEL_GIT_NAME", "Composer Sentinel")],
+        cwd=workspace,
+        check=True,
+    )
+    run(
+        ["git", "config", "user.email", os.environ.get("SENTINEL_GIT_EMAIL", "security-bot@truecms.invalid")],
+        cwd=workspace,
+        check=True,
+    )
+
+
+def push_branch(workspace: Path, repo: str, branch: str, token: str) -> None:
+    run(
+        [
+            "git",
+            "remote",
+            "set-url",
+            "origin",
+            f"https://x-access-token:{token}@github.com/{repo}.git",
+        ],
+        cwd=workspace,
+        check=True,
+    )
+    run([
+        "git",
+        "push",
+        "--force-with-lease",
+        "origin",
+        branch,
+    ], cwd=workspace, check=True)
+
+
+def ensure_pr(client: GitHubClient, repo: str, owner: str, branch: str, base: str) -> Dict:
+    head_ref = f"{owner}:{branch}"
+    response = client.request(
+        "GET",
+        f"/repos/{repo}/pulls",
+        params={"head": head_ref, "state": "open"},
+    )
+    pulls = response.data or []
+    if pulls:
+        return pulls[0]
+    return client.request(
+        "POST",
+        f"/repos/{repo}/pulls",
+        data={
+            "title": "chore: composer security updates",
+            "head": branch,
+            "base": base,
+            "body": "Automated Composer Sentinel security updates.",
+        },
+    ).data or {}
+
+
+def perform_run() -> Outcome:
+    workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+    repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
+    owner, repo_name = (repo.split("/", 1) + [""])[:2]
+    production_branch = os.environ.get("INPUT_PRODUCTION_BRANCH", "main")
+    branch_name = f"security/{repo_name}" if repo_name else "security/main"
+
+    if not (workspace / ".git").exists():
+        warning("Workspace is not a git repository; skipping durable branch operations")
+        sync_status = "detached"
+    else:
+        sync_status = ensure_branch(workspace, branch_name, production_branch)
+
+    composer_json = workspace / "composer.json"
+    composer_lock = workspace / "composer.lock"
+
+    if composer_json.exists():
+        notice(f"composer.json located at {composer_json}")
+    else:
+        warning("composer.json not found; skipping remediation")
+
+    versions_before = load_lock_versions(composer_lock)
+
+    composer_path = shutil.which("composer")
+    if not composer_path:
+        warning("Composer executable not available; audit skipped")
+        composer_version = None
+    else:
+        composer_version = run(["composer", "--version"], cwd=workspace, capture_output=True).stdout.strip()
+        notice(composer_version)
+
+    initial_audit = ""
+    vulnerabilities: Dict[str, Dict[str, str]] = {}
+    if composer_path and composer_json.exists():
+        audit_proc = run(
+            ["composer", "audit", "--format=json", "--locked", "--no-interaction"],
+            cwd=workspace,
             capture_output=True,
-            text=True,
-            check=False,
         )
-        output = completed.stdout.strip()
-        if output:
-            audit_data = json.loads(output)
-            advisories = audit_data.get("advisories", {}) or {}
-            for package_name, entries in advisories.items():
-                for entry in entries:
-                    advisory_id = entry.get("advisoryId") or entry.get("cve") or "unknown-advisory"
-                    severity = entry.get("severity") or "unknown"
-                    current_version = packages_versions.get(package_name, "")
-                    recommended = (
-                        entry.get("patchedVersions")
-                        or entry.get("fixVersion")
-                        or entry.get("resolvedIn")
-                        or entry.get("affectedVersions")
-                        or ""
-                    )
-                    advisories_list.append(
-                        {
-                            "package": package_name,
-                            "current_version": current_version,
-                            "target_version": recommended,
-                            "advisory_id": advisory_id,
-                            "severity": severity,
-                            "notes": entry.get("title") or entry.get("link") or "",
-                        }
-                    )
-                    if severity == "unknown" or severity is None:
-                        unknown_list.append(
-                            {
-                                "package": package_name,
-                                "advisory_id": advisory_id,
-                                "recommended_fix": recommended or "manual",
-                                "notes": entry.get("title") or "Needs review",
-                            }
-                        )
-        if completed.returncode not in (0, 1):
-            print(
-                f"::warning::composer audit exited with {completed.returncode}: {completed.stderr.strip()}",
-                file=sys.stderr,
-                flush=True,
+        initial_audit = audit_proc.stdout.strip()
+        vulnerabilities = parse_audit(initial_audit)
+        if audit_proc.returncode not in (0, 1):
+            warning(
+                f"composer audit exited with {audit_proc.returncode}: {audit_proc.stderr.strip()}"
             )
-    except FileNotFoundError:
-        print("::warning::Composer binary missing during audit", file=sys.stderr, flush=True)
-    except json.JSONDecodeError as exc:
-        print(f"::warning::Failed to parse composer audit output: {exc}", file=sys.stderr, flush=True)
+
+    resolved: List[Dict] = []
+    skipped: List[Dict] = []
+
+    if vulnerabilities and composer_path:
+        packages = sorted(vulnerabilities.keys())
+        notice("Attempting composer update for " + ", ".join(packages))
+        update_proc = run(
+            [
+                "composer",
+                "update",
+                "--with-all-dependencies",
+                "--no-interaction",
+                "--no-progress",
+                "--no-scripts",
+                "--no-plugins",
+                *packages,
+            ],
+            cwd=workspace,
+            capture_output=True,
+        )
+        if update_proc.returncode != 0:
+            warning(
+                f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()}"
+            )
+            for package, entry in vulnerabilities.items():
+                skipped.append(
+                    {
+                        "package": package,
+                        "advisory_id": entry["advisory_id"],
+                        "reason": "update-failed",
+                        "justification": update_proc.stderr.strip()[:240],
+                    }
+                )
+        else:
+            notice("composer update completed successfully")
+
+    versions_after = load_lock_versions(composer_lock)
+
+    remaining: Dict[str, Dict[str, str]] = {}
+    if composer_path and composer_json.exists():
+        followup_proc = run(
+            ["composer", "audit", "--format=json", "--locked", "--no-interaction"],
+            cwd=workspace,
+            capture_output=True,
+        )
+        remaining = parse_audit(followup_proc.stdout.strip())
+
+    for package, entry in vulnerabilities.items():
+        if any(item.get("package") == package for item in skipped):
+            continue
+        initial_version = versions_before.get(package, "")
+        updated_version = versions_after.get(package, "")
+        if package not in remaining:
+            resolved.append(
+                {
+                    "package": package,
+                    "current_version": initial_version,
+                    "target_version": updated_version,
+                    "advisory_id": entry["advisory_id"],
+                    "severity": entry["severity"],
+                    "notes": entry["title"],
+                }
+            )
+
+    unknown: List[Dict] = []
+    for package, entry in remaining.items():
+        unknown.append(
+            {
+                "package": package,
+                "advisory_id": entry["advisory_id"],
+                "recommended_fix": entry.get("recommended") or "manual",
+                "notes": entry.get("title") or "Needs review",
+            }
+        )
+
+    pr_number = None
+    pr_url = None
+    pr_status = "unchanged"
+
+    if resolved and sync_status not in {"conflict", "detached"}:
+        diff = run(["git", "status", "--porcelain"], cwd=workspace, capture_output=True)
+        if diff.stdout.strip():
+            configure_git_identity(workspace)
+            run(["git", "add", "composer.json", "composer.lock"], cwd=workspace)
+            run(["git", "commit", "-m", "chore: apply composer security updates"], cwd=workspace, check=True)
+            token = os.environ.get("GITHUB_TOKEN")
+            if token:
+                push_branch(workspace, repo, branch_name, token)
+                client = GitHubClient(
+                    token=token,
+                    api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+                )
+                pr = ensure_pr(client, repo, owner, branch_name, production_branch)
+                pr_number = pr.get("number") if pr else None
+                pr_url = pr.get("html_url") if pr else None
+            else:
+                warning("GITHUB_TOKEN missing; unable to push durable branch")
+            pr_status = "updated"
+
+    return Outcome(
+        resolved=resolved,
+        skipped=skipped,
+        unknown=unknown,
+        branch=branch_name,
+        pr_number=pr_number,
+        pr_url=pr_url,
+        pr_status=pr_status,
+        sync_status=sync_status,
+        composer_version=composer_version,
+    )
+
+
+outcome = perform_run()
+
+workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+policy_input = os.environ.get("INPUT_POLICY_PATH", ".github/composer-sentinel.yml")
+policy_path = (workspace / policy_input).resolve()
+policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest() if policy_path.exists() else ""
 
 payload = {
-    "repo": repo,
-    "run_id": run_id,
+    "repo": os.environ.get("GITHUB_REPOSITORY", "unknown/repo"),
+    "run_id": os.environ.get("GITHUB_RUN_ID", "0"),
     "timestamp": datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat(),
-    "production_branch": production_branch,
+    "production_branch": os.environ.get("INPUT_PRODUCTION_BRANCH", "main"),
     "policy_path": str(policy_path),
     "policy_hash": policy_hash,
-    "allow_self_update": allow_self_update,
-    "composer_version": composer_version,
+    "allow_self_update": os.environ.get("INPUT_ALLOW_SELF_UPDATE", "false").lower() == "true",
+    "composer_version": outcome.composer_version,
     "composer_audit": {
-        "advisories": advisories_list,
-        "skipped": skipped_list,
-        "unknown": unknown_list,
+        "advisories": outcome.resolved,
+        "skipped": outcome.skipped,
+        "unknown": outcome.unknown,
     },
-    "sync": {"status": "clean"},
-    "renovate_guard_mode": renovate_mode,
+    "sync": {"status": outcome.sync_status},
+    "renovate_guard_mode": os.environ.get("INPUT_RENOVATE_GUARD_MODE", "off"),
     "renovate_signals": {},
+    "durable_pr": {
+        "branch": outcome.branch,
+        "number": outcome.pr_number,
+        "url": outcome.pr_url,
+        "status": outcome.pr_status,
+    },
 }
 
+output_path = Path(os.environ.get("SENTINEL_REQUEST_PATH"))
 output_path.write_text(json.dumps(payload), encoding="utf-8")
 PY
 }
