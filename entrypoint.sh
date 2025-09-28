@@ -58,7 +58,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
@@ -274,6 +274,14 @@ def perform_run() -> Outcome:
     if branch_prefix:
         notice(f"Using durable branch prefix '{branch_prefix}'")
 
+    policy_mode = policy_data.get("mode") if isinstance(policy_data, dict) else None
+    policy_max_bump = "patch"
+    if isinstance(policy_mode, dict):
+        candidate = str(policy_mode.get("max_bump", "patch")).lower()
+        if candidate in {"patch", "minor", "major"}:
+            policy_max_bump = candidate
+    notice(f"Policy max bump set to '{policy_max_bump}'")
+
     input_branch = (
         os.environ.get("INPUT_PRODUCTION_BRANCH")
         or os.environ.get("INPUT_PRODUCTION-BRANCH")
@@ -302,14 +310,19 @@ def perform_run() -> Outcome:
     composer_lock = workspace / "composer.lock"
 
     php_requirement = None
+    composer_requirements: Dict[str, Any] = {}
     if composer_json.exists():
         try:
             composer_data = json.loads(composer_json.read_text(encoding="utf-8"))
-            config = composer_data.get("config") or {}
-            if isinstance(config, dict):
-                platform = config.get("platform") or {}
-                if isinstance(platform, dict):
-                    php_requirement = platform.get("php")
+            if isinstance(composer_data, dict):
+                config = composer_data.get("config") or {}
+                if isinstance(config, dict):
+                    platform = config.get("platform") or {}
+                    if isinstance(platform, dict):
+                        php_requirement = platform.get("php")
+                require_section = composer_data.get("require") or {}
+                if isinstance(require_section, dict):
+                    composer_requirements = require_section
         except json.JSONDecodeError as exc:
             warning(f"Failed to parse composer.json: {exc}")
 
@@ -429,12 +442,142 @@ def perform_run() -> Outcome:
             )
         return advisories
 
+    def parse_semver(version: str) -> Optional[Tuple[int, int, int]]:
+        match = re.match(r"^(\d+)\.(\d+)\.(\d+)$", version)
+        if not match:
+            return None
+        major, minor, patch = match.groups()
+        return int(major), int(minor), int(patch)
+
+    def fetch_available_versions(package: str) -> List[str]:
+        proc = run(
+            [
+                "composer",
+                "show",
+                package,
+                "--all",
+                "--format=json",
+            ],
+            cwd=workspace,
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            warning(
+                f"composer show {package} failed (exit {proc.returncode}): {proc.stderr.strip()[:240]}"
+            )
+            return []
+        try:
+            data = json.loads(proc.stdout)
+            versions = data.get("versions") or []
+            return [v for v in versions if isinstance(v, str)]
+        except json.JSONDecodeError as exc:
+            warning(f"Failed to parse composer show output for {package}: {exc}")
+            return []
+
+    def select_target_version(
+        current_version: str, available_versions: List[str], max_bump: str
+    ) -> Optional[str]:
+        current_semver = parse_semver(current_version)
+        if not current_semver:
+            return None
+        choices: List[Tuple[Tuple[int, int, int], str]] = []
+        for candidate in available_versions:
+            parsed = parse_semver(candidate)
+            if not parsed:
+                continue
+            if parsed <= current_semver:
+                continue
+            if max_bump == "patch" and (
+                parsed[0] != current_semver[0]
+                or parsed[1] != current_semver[1]
+            ):
+                continue
+            if max_bump == "minor" and parsed[0] != current_semver[0]:
+                continue
+            choices.append((parsed, candidate))
+        if not choices:
+            return None
+        choices.sort()
+        return choices[-1][1]
+
+    def attempt_require_adjustment(
+        package: str,
+        advisory: Dict[str, str],
+        current_version: Optional[str],
+    ) -> Optional[str]:
+        if not current_version:
+            warning(
+                f"Cannot adjust requirement for {package}: current version unknown"
+            )
+            return None
+        existing_constraint = str(composer_requirements.get(package, ""))
+        available_versions = fetch_available_versions(package)
+        target_version = select_target_version(
+            current_version, available_versions, policy_max_bump
+        )
+        if not target_version:
+            warning(
+                f"No permissible upgrade found for {package} within max bump '{policy_max_bump}'"
+            )
+            skipped.append(
+                {
+                    "package": package,
+                    "advisory_id": advisory["advisory_id"],
+                    "reason": "pinned-version",
+                    "justification": f"Constraint '{existing_constraint}' prevents upgrade within {policy_max_bump} bump",
+                }
+            )
+            return None
+        notice(
+            f"Running composer require {package}:{target_version} (previous constraint '{existing_constraint}')"
+        )
+        require_proc = run(
+            [
+                "composer",
+                "require",
+                f"{package}:{target_version}",
+                "--update-with-all-dependencies",
+                "--no-interaction",
+                "--no-progress",
+                "--no-scripts",
+                "--no-plugins",
+            ],
+            cwd=workspace,
+            capture_output=True,
+        )
+        if require_proc.returncode != 0:
+            warning(
+                f"composer require for {package} failed (exit {require_proc.returncode}): {require_proc.stderr.strip()[:240]}"
+            )
+            skipped.append(
+                {
+                    "package": package,
+                    "advisory_id": advisory["advisory_id"],
+                    "reason": "require-failed",
+                    "justification": (require_proc.stderr or require_proc.stdout).strip()[:240],
+                }
+            )
+            return None
+        notice(
+            f"composer require for {package} succeeded with target version {target_version}"
+        )
+        return target_version
+
     vulnerabilities = collect_audit_results(
         "composer audit without --locked reported advisories: "
     )
 
+    if vulnerabilities:
+        for package, advisory in vulnerabilities.items():
+            notice(
+                f"Detected advisory {advisory['advisory_id']} for {package} (severity {advisory.get('severity', 'unknown')})"
+            )
+    else:
+        notice("No composer advisories detected; nothing to remediate")
+
     resolved: List[Dict] = []
     skipped: List[Dict] = []
+    initial_vulnerabilities = dict(vulnerabilities)
 
     if vulnerabilities and composer_path:
         packages = sorted(vulnerabilities.keys())
@@ -455,7 +598,7 @@ def perform_run() -> Outcome:
         )
         if update_proc.returncode != 0:
             warning(
-                f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()}"
+                f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()[:240]}"
             )
             for package, entry in vulnerabilities.items():
                 skipped.append(
@@ -467,18 +610,68 @@ def perform_run() -> Outcome:
                     }
                 )
         else:
+            if update_proc.stdout:
+                notice(
+                    "composer update output: "
+                    + update_proc.stdout.strip().splitlines()[0][:240]
+                )
             notice("composer update completed successfully")
+    elif not vulnerabilities:
+        notice("Skipping composer update because no advisories were detected")
 
     versions_after = load_lock_versions(composer_lock)
+    if vulnerabilities:
+        unchanged = [
+            pkg
+            for pkg in vulnerabilities
+            if versions_after.get(pkg) == versions_before.get(pkg)
+        ]
+        if unchanged:
+            notice(
+                "Packages with unchanged versions after update attempt: "
+                + ", ".join(sorted(unchanged))
+            )
 
     remaining = collect_audit_results()
 
-    for package, entry in vulnerabilities.items():
+    if vulnerabilities:
+        unresolved_packages = {
+            package: vulnerabilities[package]
+            for package in vulnerabilities
+            if package in remaining
+            and not any(item.get("package") == package for item in skipped)
+        }
+        if unresolved_packages:
+            notice(
+                "Initial update left unresolved advisories: "
+                + ", ".join(sorted(unresolved_packages.keys()))
+            )
+            for package, advisory in unresolved_packages.items():
+                current_version = versions_after.get(package) or versions_before.get(package)
+                updated = attempt_require_adjustment(
+                    package, advisory, current_version
+                )
+                if updated:
+                    notice(
+                        f"Adjusted requirement for {package}; new target version {updated}"
+                    )
+            versions_after = load_lock_versions(composer_lock)
+            remaining = collect_audit_results()
+
+    if remaining:
+        warning(
+            "Composer audit still reports advisories for: "
+            + ", ".join(sorted(remaining.keys()))
+        )
+    else:
+        notice("Composer audit reports no remaining advisories after remediation")
+
+    for package, entry in initial_vulnerabilities.items():
         if any(item.get("package") == package for item in skipped):
             continue
-        initial_version = versions_before.get(package, "")
-        updated_version = versions_after.get(package, "")
         if package not in remaining:
+            initial_version = versions_before.get(package, "")
+            updated_version = versions_after.get(package, "")
             resolved.append(
                 {
                     "package": package,
@@ -489,6 +682,24 @@ def perform_run() -> Outcome:
                     "notes": entry["title"],
                 }
             )
+
+    if resolved:
+        notice(
+            "Resolved advisories: "
+            + ", ".join(
+                f"{item['package']} -> {item['target_version']}" for item in resolved
+            )
+        )
+    else:
+        notice("No advisories resolved in this run")
+
+    if skipped:
+        warning(
+            "Skipped advisories: "
+            + ", ".join(
+                f"{item['package']} ({item['reason']})" for item in skipped
+            )
+        )
 
     unknown: List[Dict] = []
     for package, entry in remaining.items():
@@ -507,7 +718,11 @@ def perform_run() -> Outcome:
 
     if resolved and sync_status not in {"conflict", "detached"}:
         diff = run(["git", "status", "--porcelain"], cwd=workspace, capture_output=True)
-        if diff.stdout.strip():
+        status_output = diff.stdout.strip()
+        notice(
+            "git status --porcelain output: " + (status_output or "clean")
+        )
+        if status_output:
             configure_git_identity(workspace)
             run(["git", "add", "composer.json", "composer.lock"], cwd=workspace)
             run(["git", "commit", "-m", "chore: apply composer security updates"], cwd=workspace, check=True)
@@ -524,6 +739,8 @@ def perform_run() -> Outcome:
             else:
                 warning("GITHUB_TOKEN missing; unable to push durable branch")
             pr_status = "updated"
+        else:
+            notice("No file changes detected; skipping commit and push")
 
     return Outcome(
         resolved=resolved,
