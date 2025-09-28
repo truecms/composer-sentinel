@@ -25,7 +25,7 @@
 > Tip: Run `.tests/perf/test_large_lockfile.sh` locally before shipping to ensure Sentinel still processes 2,000 advisories within the 10-minute SLO.
 
 ## Validation Checklist
-- Durable PR branch exists with prefix `security/` and is rebased on production.
+- Durable PR branch exists with prefix `deps/` and is rebased on production.
 - Lockfile updates restricted to Composer security advisories or abandoned packages.
 - Policy validation passes; invalid keys fail fast in logs while exiting zero.
 - Logs show structured summary sections (resolved/skipped/unknown severity).

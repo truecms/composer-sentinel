@@ -47,7 +47,7 @@ Deliver a Docker-based GitHub Action (`sentinel` + `automerge`) that performs se
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
 - [x] Security-Only Remediation: Plan confines updates to Composer advisories/abandoned packages and records exclusions in durable PR summaries.
-- [x] Durable Security PR Flow: Reuse `security/*` branch, rebase from production before lockfile changes, never touch default branch directly.
+- [x] Durable Security PR Flow: Reuse `deps/*` branch, rebase from production before lockfile changes, never touch default branch directly.
 - [x] Policy Traceability: Schema-first validation of `.github/composer-sentinel.yml`, synchronized documentation/templates, appendable run summaries.
 - [x] Always-Green Automation: Workflows exit zero with warning annotations for blockers; rollback safeguards written before implementation.
 - [x] Auditable Observability: Structured stdout + PR body tables + consolidated issue ensure historical trail without reruns.

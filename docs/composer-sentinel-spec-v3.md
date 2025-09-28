@@ -94,7 +94,7 @@ filters:
   only_packages: []             # optional allow-list, usually empty
 
 pr:
-  branch_prefix: "security/"    # prefix for PR branches created by Sentinel
+  branch_prefix: "deps/"    # prefix for PR branches created by Sentinel
   base: main                    # base branch for the PR
   title: "chore: composer security updates"
   labels: ["security", "automated"]
@@ -108,7 +108,7 @@ merge_policy:
 
 self_update:
   enabled: false
-  branch_prefix: "security/update-action/"
+  branch_prefix: "deps/update-action/"
   workflow_glob: ".github/workflows/*.yml"
   pin: "major"                  # major | exact
   action_repo: "truecms/composer-sentinel"

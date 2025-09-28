@@ -104,7 +104,7 @@ sync = payload.get("sync", {})
 
 suffix = repo.split("/")[-1]
 durable_pr_payload = payload.get("durable_pr", {})
-branch_name = durable_pr_payload.get("branch") or f"security/{suffix}"
+branch_name = durable_pr_payload.get("branch") or f"deps/{suffix}"
 pr_number = durable_pr_payload.get("number") or int(hashlib.sha256(run_id.encode()).hexdigest()[:6], 16) % 9000 + 100
 pr_url = durable_pr_payload.get("url")
 

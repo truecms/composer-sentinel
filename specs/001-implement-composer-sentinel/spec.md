@@ -74,7 +74,7 @@ A DevSecOps engineer configures Composer Sentinel so their PHP repositories rece
 - **FR-008**: The system MUST support an optional self-update mode that keeps consumer workflows pinned to an approved major version of Composer Sentinel.
 
 ### Key Entities *(include if feature involves data)*
-- **Durable Security Pull Request**: A single, continuously updated PR (branch prefix `security/…`) that contains Composer lockfile changes, run summaries, and policy decisions.
+- **Durable Security Pull Request**: A single, continuously updated PR (branch prefix `deps/…`) that contains Composer lockfile changes, run summaries, and policy decisions.
 - **Composer Sentinel Policy File**: Repository-level YAML configuration that sets update strategy, exclusions, unknown-severity handling, Renovate guard mode, sync behaviour, and self-update preferences.
 - **Unknown Severity Escalation Issue**: A consolidated GitHub issue that tracks advisories lacking severity data, including timestamps, impacted packages, and required follow-up owners.
 - **Automation Workflows**: Scheduled `sentinel` and `automerge` actions that enforce security-only updates, maintain branch hygiene, and merge approved changes.

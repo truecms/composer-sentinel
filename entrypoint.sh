@@ -65,7 +65,7 @@ SRC_DIR = ROOT_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
 
 DEFAULT_PRODUCTION_BRANCH = "main"
-DEFAULT_BRANCH_PREFIX = "security/"
+DEFAULT_BRANCH_PREFIX = "deps/"
 
 from render_pr import GitHubClient  # type: ignore
 

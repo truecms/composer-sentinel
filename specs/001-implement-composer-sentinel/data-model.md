@@ -19,7 +19,7 @@
 ## Entity: DurableSecurityPullRequest
 - **Purpose**: The long-lived branch and PR holding security updates.
 - **Fields**:
-  - `branch_name` (string, prefix `security/`)
+  - `branch_name` (string, prefix `deps/`)
   - `base_branch` (string, typically `main` or production branch)
   - `head_sha` (git SHA)
   - `pr_number` (integer)
@@ -107,7 +107,7 @@
 - **Purpose**: Keeps consumer workflows pinned to approved major tag.
 - **Fields**:
   - `target_version` (semver tag)
-  - `branch_prefix` (string `security/update-action/`)
+  - `branch_prefix` (string `deps/update-action/`)
   - `workflow_glob` (string)
   - `merge_policy` (object mirroring policy schema)
   - `last_attempted` (timestamp)
