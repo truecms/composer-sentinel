@@ -103,8 +103,10 @@ renovate_signals = payload.get("renovate_signals", {})
 sync = payload.get("sync", {})
 
 suffix = repo.split("/")[-1]
-branch_name = f"security/{suffix}"
-pr_number = int(hashlib.sha256(run_id.encode()).hexdigest()[:6], 16) % 9000 + 100
+durable_pr_payload = payload.get("durable_pr", {})
+branch_name = durable_pr_payload.get("branch") or f"security/{suffix}"
+pr_number = durable_pr_payload.get("number") or int(hashlib.sha256(run_id.encode()).hexdigest()[:6], 16) % 9000 + 100
+pr_url = durable_pr_payload.get("url")
 
 resolved_entries = [
     {
@@ -222,6 +224,11 @@ else:
         annotations.append(f"Renovate guard {action} due to open Renovate activity")
 
 status = "updated" if (resolved_entries or skipped_entries or unknown_entries) else "unchanged"
+status_override = None
+if isinstance(durable_pr_payload, dict):
+    status_override = durable_pr_payload.get("status")
+if status_override:
+    status = status_override
 
 issue_number = 0
 if unknown_entries:
@@ -280,6 +287,7 @@ response = {
         "number": pr_number,
         "branch": branch_name,
         "status": status,
+        "url": pr_url,
     },
     "summary": summary,
     "unknown_severity": unknown_rollup,
