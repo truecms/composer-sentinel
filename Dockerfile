@@ -22,6 +22,8 @@ RUN curl -sS https://getcomposer.org/installer \
         --version=${COMPOSER_VERSION} \
     && composer --version
 
+RUN pip install --no-cache-dir pyyaml
+
 RUN curl -sSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
     -o /usr/local/bin/yq \
     && chmod +x /usr/local/bin/yq \
