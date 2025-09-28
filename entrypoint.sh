@@ -58,7 +58,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
@@ -130,6 +130,7 @@ class Outcome:
     pr_status: str
     sync_status: str
     composer_version: Optional[str]
+    production_branch: str
 
 
 def ensure_branch(workspace: Path, branch_name: str, production_branch: str) -> str:
@@ -209,12 +210,69 @@ def perform_run() -> Outcome:
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
     repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
     owner, repo_name = (repo.split("/", 1) + [""])[:2]
+
+    policy_input = (
+        os.environ.get("INPUT_POLICY_PATH")
+        or os.environ.get("INPUT_POLICY-PATH")
+        or ".github/composer-sentinel.yml"
+    )
+    policy_path = (workspace / policy_input).resolve()
+
+    policy_data: Dict[str, Any] = {}
+    if policy_path.exists():
+        try:
+            import yaml  # type: ignore
+
+            loaded = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                policy_data = loaded
+        except Exception as exc:  # pragma: no cover
+            try:
+                proc = subprocess.run(
+                    ["yq", "-o=json", str(policy_path)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                if proc.stdout.strip():
+                    parsed = json.loads(proc.stdout)
+                    if isinstance(parsed, dict):
+                        policy_data = parsed
+            except Exception:
+                warning(f"Failed to parse policy file {policy_path}: {exc}")
+
+    def extract_branch(data: Dict[str, Any]) -> Optional[str]:
+        pr_section = data.get("pr") if isinstance(data, dict) else None
+        if isinstance(pr_section, dict):
+            base = pr_section.get("base")
+            if isinstance(base, str) and base.strip():
+                return base.strip()
+        merge_policy = data.get("merge_policy") if isinstance(data, dict) else None
+        if isinstance(merge_policy, dict):
+            target = merge_policy.get("target_branch")
+            if isinstance(target, str) and target.strip():
+                return target.strip()
+        return None
+
+    def extract_branch_prefix(data: Dict[str, Any]) -> Optional[str]:
+        pr_section = data.get("pr") if isinstance(data, dict) else None
+        if isinstance(pr_section, dict):
+            prefix = pr_section.get("branch_prefix")
+            if isinstance(prefix, str) and prefix.strip():
+                return prefix.strip()
+        return None
+
+    policy_branch = extract_branch(policy_data)
+    branch_prefix = extract_branch_prefix(policy_data) or "security/"
+
     production_branch = (
         os.environ.get("INPUT_PRODUCTION_BRANCH")
         or os.environ.get("INPUT_PRODUCTION-BRANCH")
+        or policy_branch
         or "main"
     )
-    branch_name = f"security/{repo_name}" if repo_name else "security/main"
+    branch_name = f"{branch_prefix}{repo_name}" if repo_name else f"{branch_prefix}main"
+    notice(f"Using production branch '{production_branch}' for durable PR operations")
 
     composer_json = workspace / "composer.json"
     composer_lock = workspace / "composer.lock"
@@ -439,6 +497,7 @@ def perform_run() -> Outcome:
         pr_status=pr_status,
         sync_status=sync_status,
         composer_version=composer_version,
+        production_branch=production_branch,
     )
 
 
@@ -457,11 +516,7 @@ payload = {
     "repo": os.environ.get("GITHUB_REPOSITORY", "unknown/repo"),
     "run_id": os.environ.get("GITHUB_RUN_ID", "0"),
     "timestamp": datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat(),
-    "production_branch": (
-        os.environ.get("INPUT_PRODUCTION_BRANCH")
-        or os.environ.get("INPUT_PRODUCTION-BRANCH")
-        or "main"
-    ),
+    "production_branch": outcome.production_branch,
     "policy_path": str(policy_path),
     "policy_hash": policy_hash,
     "allow_self_update": (
