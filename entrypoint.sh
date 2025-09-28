@@ -290,8 +290,11 @@ def perform_run() -> Outcome:
         or os.environ.get("INPUT_PRODUCTION-BRANCH")
         or ""
     ).strip()
-    if input_branch:
-        notice(f"Input base branch override '{input_branch}' detected")
+    if (
+        input_branch
+        and input_branch.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
+    ):
+        notice(f"Action input base branch override '{input_branch}' detected")
 
     if input_branch and (
         input_branch.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
@@ -421,19 +424,66 @@ def perform_run() -> Outcome:
         if not composer_path or not composer_json.exists():
             return advisories
 
-        proc = run(
-            ["composer", "audit", "--format=json", "--no-interaction"],
-            cwd=workspace,
-            capture_output=True,
-        )
-        output = proc.stdout.strip()
-        if proc.returncode not in (0, 1):
-            warning(
-                f"composer audit exited with {proc.returncode}: {proc.stderr.strip()}"
+        def run_audit(extra_args: List[str]) -> Tuple[Dict[str, Dict[str, str]], subprocess.CompletedProcess]:
+            proc = run(
+                [
+                    "composer",
+                    "audit",
+                    "--format=json",
+                    "--no-interaction",
+                    *extra_args,
+                ],
+                cwd=workspace,
+                capture_output=True,
             )
-        if output:
-            parsed = parse_audit(output)
-            advisories.update(parsed)
+            output = proc.stdout.strip()
+            parsed: Dict[str, Dict[str, str]] = {}
+            if proc.returncode not in (0, 1):
+                warning(
+                    f"composer audit{' ' + ' '.join(extra_args) if extra_args else ''} exited with {proc.returncode}: {proc.stderr.strip()}"
+                )
+            if output:
+                try:
+                    parsed = parse_audit(output)
+                except json.JSONDecodeError as exc:
+                    warning(
+                        "Failed to parse composer audit output"
+                        + (f" ({' '.join(extra_args)})" if extra_args else "")
+                        + f": {exc}"
+                    )
+            return parsed, proc
+
+        results, primary_proc = run_audit([])
+        advisories.update(results)
+
+        vendor_installed = (workspace / "vendor" / "composer" / "installed.json").exists()
+        primary_stderr = (primary_proc.stderr or "").strip()
+
+        needs_locked = (
+            not advisories
+            or "No packages" in primary_stderr
+            or not vendor_installed
+        )
+
+        if needs_locked:
+            if "No packages" in primary_stderr or not vendor_installed:
+                notice(
+                    "composer audit reported no installed packages; retrying with --locked"
+                )
+            else:
+                notice(
+                    "composer audit returned no advisories; cross-checking with --locked"
+                )
+            locked_results, locked_proc = run_audit(["--locked"])
+            if locked_results:
+                advisories.update(locked_results)
+            else:
+                locked_stderr = (locked_proc.stderr or "").strip()
+                if "No packages" in locked_stderr:
+                    warning(
+                        "composer audit --locked also reported no packages; ensure composer.lock and vendors are present"
+                    )
+
         return advisories
 
     def parse_semver(version: str) -> Optional[Tuple[int, int, int]]:
