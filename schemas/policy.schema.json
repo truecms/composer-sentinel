@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Composer Sentinel Policy",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "mode": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strategy": {"enum": ["require", "update", "lock-only"]},
+        "max_bump": {"enum": ["patch", "minor", "major"]},
+        "include_dev": {"type": "boolean"},
+        "min_severity": {
+          "enum": ["low", "medium", "high", "critical", "unknown"]
+        },
+        "abandoned": {"enum": ["ignore", "report", "fail"]}
+      },
+      "required": ["strategy", "max_bump"],
+      "default": {}
+    },
+    "filters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "exclude_packages": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "only_packages": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      }
+    },
+    "pr": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branch_prefix": {"type": "string"}
+      }
+    },
+    "merge_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow_auto_merge": {"type": "boolean"}
+      }
+    },
+    "self_update": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"}
+      }
+    },
+    "unknown_severity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create_issue": {"type": "boolean"},
+        "assignees": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "labels": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "owner": {"type": "string"}
+      }
+    },
+    "renovate_guard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"enum": ["off", "warn", "block"]}
+      },
+      "required": ["mode"]
+    },
+    "sync": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enable": {"type": "boolean"},
+        "mode": {"enum": ["rebase", "merge"]}
+      }
+    }
+  }
+}
