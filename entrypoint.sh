@@ -397,20 +397,41 @@ def perform_run() -> Outcome:
         composer_version = run(["composer", "--version"], cwd=workspace, capture_output=True).stdout.strip()
         notice(composer_version)
 
-    initial_audit = ""
-    vulnerabilities: Dict[str, Dict[str, str]] = {}
-    if composer_path and composer_json.exists():
-        audit_proc = run(
-            ["composer", "audit", "--format=json", "--locked", "--no-interaction"],
-            cwd=workspace,
-            capture_output=True,
-        )
-        initial_audit = audit_proc.stdout.strip()
-        vulnerabilities = parse_audit(initial_audit)
-        if audit_proc.returncode not in (0, 1):
-            warning(
-                f"composer audit exited with {audit_proc.returncode}: {audit_proc.stderr.strip()}"
+    def collect_audit_results(notice_message: Optional[str] = None) -> Dict[str, Dict[str, str]]:
+        advisories: Dict[str, Dict[str, str]] = {}
+        if not composer_path or not composer_json.exists():
+            return advisories
+
+        audit_commands = [
+            ("locked", ["composer", "audit", "--format=json", "--locked", "--no-interaction"]),
+            ("standard", ["composer", "audit", "--format=json", "--no-interaction"]),
+        ]
+
+        fallback_added: List[str] = []
+        for label, command in audit_commands:
+            proc = run(command, cwd=workspace, capture_output=True)
+            output = proc.stdout.strip()
+            if proc.returncode not in (0, 1):
+                warning(
+                    f"composer audit ({label}) exited with {proc.returncode}: {proc.stderr.strip()}"
+                )
+            if not output:
+                continue
+            parsed = parse_audit(output)
+            for package, entry in parsed.items():
+                if package not in advisories:
+                    advisories[package] = entry
+                    if label == "standard":
+                        fallback_added.append(package)
+        if notice_message and fallback_added:
+            notice(
+                notice_message + ", ".join(sorted(fallback_added))
             )
+        return advisories
+
+    vulnerabilities = collect_audit_results(
+        "composer audit without --locked reported advisories: "
+    )
 
     resolved: List[Dict] = []
     skipped: List[Dict] = []
@@ -450,14 +471,7 @@ def perform_run() -> Outcome:
 
     versions_after = load_lock_versions(composer_lock)
 
-    remaining: Dict[str, Dict[str, str]] = {}
-    if composer_path and composer_json.exists():
-        followup_proc = run(
-            ["composer", "audit", "--format=json", "--locked", "--no-interaction"],
-            cwd=workspace,
-            capture_output=True,
-        )
-        remaining = parse_audit(followup_proc.stdout.strip())
+    remaining = collect_audit_results()
 
     for package, entry in vulnerabilities.items():
         if any(item.get("package") == package for item in skipped):
