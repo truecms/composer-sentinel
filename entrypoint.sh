@@ -4,7 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 HOST_SRC_DIR="${SCRIPT_DIR}/src"
 CONTAINER_SRC_DIR="/workspace/src"
-export COMPOSER_SENTINEL_ROOT="${SCRIPT_DIR}"
+if [[ -d "${CONTAINER_SRC_DIR}" ]]; then
+  export COMPOSER_SENTINEL_ROOT="$( cd "${CONTAINER_SRC_DIR}/.." && pwd )"
+else
+  export COMPOSER_SENTINEL_ROOT="${SCRIPT_DIR}"
+fi
 
 resolve_script() {
   local name="$1"
