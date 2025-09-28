@@ -12,17 +12,17 @@
 6. Output numbered tasks (T###) below.
 
 ## Tasks
-- **T001** Configure Docker base image and install required tooling in `Dockerfile` (Composer ≥ 2.8.0, git, jq 1.6, yq 4.x, Python 3.11) to satisfy setup prerequisites.
-- **T002** Define GitHub Action metadata for the sentinel entrypoint in `actions/sentinel/action.yml`, ensuring it builds the Docker image and passes `sentinel` to `entrypoint.sh`.
-- **T003** Define GitHub Action metadata for the automerge entrypoint in `actions/automerge/action.yml`, wiring inputs and secrets for merge execution.
-- **T004** Implement command dispatcher in `entrypoint.sh` that routes `sentinel` and `automerge` arguments to dedicated scripts with strict error handling.
-- **T005 [P]** Author failing contract test `/.tests/contract/test_sentinel_run_contract.bats` that validates `/runs/sentinel` OpenAPI schema responses and ensures security-only operations.
-- **T006 [P]** Author failing contract test `/.tests/contract/test_automerge_action.bats` covering `/runs/automerge` responses for merged, skipped, and blocked outcomes.
-- **T007 [P]** Author failing contract test `/.tests/contract/test_unknown_severity_issue.py` that verifies issue metadata, labels, and append-only body format.
-- **T008 [P]** Create integration test `/.tests/integration/test_durable_pr_flow.py` simulating a vulnerable repo to assert durable PR updates, rebase-from-production, and structured PR body tables.
-- **T009 [P]** Create integration test `/.tests/integration/test_unknown_severity_escalation.py` validating consolidated issue creation/update without failing the workflow.
-- **T010 [P]** Create integration test `/.tests/integration/test_policy_exclusion_documentation.py` ensuring skipped advisories are justified per `.github/composer-sentinel.yml`.
-- **T011 [P]** Create integration test `/.tests/integration/test_renovate_guard.py` asserting warn/block behaviour when Renovate signals are detected.
+- [X] **T001** Configure Docker base image and install required tooling in `Dockerfile` (Composer ≥ 2.8.0, git, jq 1.6, yq 4.x, Python 3.11) to satisfy setup prerequisites.
+- [X] **T002** Define GitHub Action metadata for the sentinel entrypoint in `actions/sentinel/action.yml`, ensuring it builds the Docker image and passes `sentinel` to `entrypoint.sh`.
+- [X] **T003** Define GitHub Action metadata for the automerge entrypoint in `actions/automerge/action.yml`, wiring inputs and secrets for merge execution.
+- [X] **T004** Implement command dispatcher in `entrypoint.sh` that routes `sentinel` and `automerge` arguments to dedicated scripts with strict error handling.
+- [X] **T005 [P]** Author failing contract test `/.tests/contract/test_sentinel_run_contract.bats` that validates `/runs/sentinel` OpenAPI schema responses and ensures security-only operations.
+- [X] **T006 [P]** Author failing contract test `/.tests/contract/test_automerge_action.bats` covering `/runs/automerge` responses for merged, skipped, and blocked outcomes.
+- [X] **T007 [P]** Author failing contract test `/.tests/contract/test_unknown_severity_issue.py` that verifies issue metadata, labels, and append-only body format.
+- [X] **T008 [P]** Create integration test `/.tests/integration/test_durable_pr_flow.py` simulating a vulnerable repo to assert durable PR updates, rebase-from-production, and structured PR body tables.
+- [X] **T009 [P]** Create integration test `/.tests/integration/test_unknown_severity_escalation.py` validating consolidated issue creation/update without failing the workflow.
+- [X] **T010 [P]** Create integration test `/.tests/integration/test_policy_exclusion_documentation.py` ensuring skipped advisories are justified per `.github/composer-sentinel.yml`.
+- [X] **T011 [P]** Create integration test `/.tests/integration/test_renovate_guard.py` asserting warn/block behaviour when Renovate signals are detected.
 - **T012** Implement sentinel run orchestration in `src/sentinel.sh` (arg parsing, composer audit invocation, durable PR setup) to satisfy contract and integration tests.
 - **T013** Add composer audit parsing, policy enforcement, and rollback safeguards in `src/sentinel.sh`, ensuring security-only updates and zero-exit warnings.
 - **T014** Implement production branch rebase/sync logic in `src/sentinel.sh` prior to lockfile writes, logging conflicts with actionable guidance.

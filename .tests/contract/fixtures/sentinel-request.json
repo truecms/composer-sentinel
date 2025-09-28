@@ -1,0 +1,8 @@
+{
+  "repo": "truecms/example",
+  "run_id": "123",
+  "policy_path": ".github/composer-sentinel.yml",
+  "production_branch": "main",
+  "allow_self_update": false,
+  "renovate_guard_mode": "warn"
+}

@@ -1,0 +1,23 @@
+{
+  "run_id": "789",
+  "timestamp": "2025-09-27T12:00:00Z",
+  "packages": [
+    {
+      "package": "vendor/package-a",
+      "advisory_id": "GHSA-aaaa-bbbb-cccc",
+      "current": "1.0.0",
+      "recommended": "1.0.1",
+      "notes": "Pending upstream patch"
+    }
+  ],
+  "policy": {
+    "unknown_severity": {
+      "assignees": ["secops"],
+      "label": "composer-sentinel:unknown-severity"
+    }
+  },
+  "durable_pr": {
+    "number": 12,
+    "url": "https://github.com/truecms/example/pull/12"
+  }
+}

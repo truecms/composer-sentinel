@@ -1,0 +1,20 @@
+{
+  "repo": "truecms/example",
+  "run_id": "999",
+  "policy_path": ".github/composer-sentinel.yml",
+  "production_branch": "main",
+  "allow_self_update": false,
+  "renovate_guard_mode": "warn",
+  "composer_audit": {
+    "advisories": [
+      {
+        "package": "symfony/http-foundation",
+        "current_version": "6.3.0",
+        "target_version": "6.3.4",
+        "advisory_id": "GHSA-xxxx-yyyy-zzzz",
+        "severity": "high"
+      }
+    ],
+    "skipped": []
+  }
+}
