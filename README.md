@@ -89,6 +89,9 @@ merge_policy:
   force: false                # set true to force merges even when allow_auto_merge is false
   merge_method: squash
   target_branch: main
+  # Force mode still requires all required status checks to succeed; Sentinel
+  # will refuse to merge if conflicts are present and will raise/update a GitHub
+  # issue documenting the conflict for follow-up.
 
 unknown_severity:
   create_issue: true
