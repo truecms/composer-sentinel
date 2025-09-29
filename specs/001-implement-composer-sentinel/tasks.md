@@ -41,7 +41,7 @@
 - [X] **T027** Add GitHub Actions workflow `.github/workflows/tests.yml` installing bats and running contract/integration/unit test suites on push and PR.
 - [X] **T028** Final verification task: run full Sentinel + Automerge workflows in a dry-run environment, confirm integration tests pass, and document outcomes in the durable PR description.
 - [X] **T029** Detect PHP version constraints from `composer.json`/`composer.lock` and align the Sentinel runtime before executing Composer commands.
-- [ ] **T030** Update the Docker build to install the PHP version declared in `config.platform.php`, falling back to the newest packaged PHP when unset, and honour `require.php` constraints so Sentinel runs under the project’s expected engine.
+- [ ] **T030** Update the Docker build to install the PHP version resolved from the policy runtime configuration (`runtime.php.version`), falling back to Composer metadata (`config.platform.php` or `require.php`) only when the policy omits it, ensuring all Composer operations within a run execute under the same PHP minor version.
 - [ ] **T031** Remove reliance on the action input defaulting `production-branch` to `main`, ensuring Sentinel suppresses the override notice when policy already provides the base branch and updating action metadata/documentation accordingly.
 - [ ] **T032 [P]** Author failing integration test `/.tests/integration/test_dependency_release_notes_table.py` that asserts the durable PR body contains a dependency update table listing package, from → to versions, advisory IDs, and release notes links for each resolved advisory.
 - [ ] **T033** Extend `src/sentinel.sh` to capture per-package version deltas and advisory metadata in the run artifact consumed by `render_pr.py`, including Packagist URLs needed for release notes resolution.
@@ -55,6 +55,13 @@
 - [ ] **T041** Implement registry authentication helper (e.g., `src/docker_auth.sh`) that reads `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, and `SENTINEL_DOCKER_PASSWORD`/`SENTINEL_DOCKER_TOKEN`, performing `docker login` before image pulls and sanitising logs.
 - [ ] **T042** Wire registry authentication into `entrypoint.sh`/workflow invocation paths so both Source and Target repositories attempt login prior to pulling the Sentinel image, emitting structured warnings on failure.
 - [ ] **T043** Update documentation (`README.md`, `specs/001-implement-composer-sentinel/quickstart.md`, workflow examples) with Source/Target terminology and Docker registry configuration instructions emphasising GitHub secrets over policy files.
+- [ ] **T044 [P]** Extend policy/unit tests (`/.tests/unit/test_policy_validator.py`) and fixtures to require `runtime.php.version` in `.github/composer-sentinel.yml`, covering invalid/missing values and ensuring schema alignment.
+- [ ] **T045 [P]** Add integration test `/.tests/integration/test_runtime_php_version.py` that supplies a policy YAML with `runtime.php.version` (e.g., 8.3) and asserts all Sentinel composer invocations run under that PHP minor version regardless of composer.json contents.
+- [ ] **T046** Update `schemas/policy.schema.json`, `validate_policy.py`, and related documentation to include the `runtime.php` block (version, optional extensions), marking `runtime.php.version` as required and documenting fallback behaviour when omitted.
+- [ ] **T047** Refactor `src/sentinel.sh` (and helpers) to consume `runtime.php.version`, install/switch to the requested PHP interpreter before any composer commands, and remove reliance on composer.json/composer.lock detection except as a fallback when policy does not specify a version.
+- [ ] **T048 [P]** Author failing integration test `/.tests/integration/test_existing_durable_pr_skip.py` that seeds a durable branch + open PR and asserts Sentinel exits early with `skipped-existing-pr` status and no push attempts.
+- [ ] **T049** Implement durable branch/PR detection in `src/sentinel.sh`, short-circuiting before composer operations, logging the skip reason, and returning the new status.
+- [ ] **T050** Update documentation and logging surfaces (`README.md`, quickstart, templates/pr_body.md.tmpl notices) to describe the durable PR skip behaviour and ensure operators know the workflow will not reprocess until the PR is merged.
 
 ## Dependencies
 - Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).
@@ -78,6 +85,13 @@
 - T041 depends on registry tests from T040 and sentinel orchestration (T012–T014).
 - T042 depends on registry helper (T041) and GitHub workflow integrations (T022).
 - T043 depends on implementation work (T041–T042) and documentation baselines (README.md, quickstart).
+- T044 depends on policy validation groundwork (T017) and must complete before runtime PHP implementation tasks.
+- T045 depends on integration scaffolding from T008/T015 and the schema update in T046.
+- T046 depends on policy validation tooling (T017) and precedes runtime runtime implementation (T047) and Docker packaging changes (T030).
+- T047 depends on runtime schema updates (T046), Docker packaging work (T030), and existing composer execution flow (T012–T014).
+- T048 depends on durable PR integration scaffolding from T008 and branch prefix documentation from T021.
+- T049 depends on detection tests from T048 and sentinel orchestration (T012–T014).
+- T050 depends on implementation work (T049) and documentation baselines updated in T043.
 - Polish tasks (T023–T028) run after core implementation.
 
 ## Parallel Execution Example

@@ -210,7 +210,7 @@ jobs:
 ## Observability & Escalations
 - **PR Body Append** – `render_pr.py update-pr` appends a new section for every run while preserving history and handles GitHub API retries/pagination.
 - **Unknown Severity Issue** – `null_severity_issue.sh sync` finds or creates a consolidated issue (`composer-sentinel:unknown-severity`) and supports a `--dry-run` preview mode.
-- **Annotations & Logs** – Sentinel emits annotations for branch sync status, policy exclusions, Renovate guard messaging, and rate-limit warnings while keeping the workflow exit code zero.
+- **Annotations & Logs** – Sentinel emits annotations for branch sync status, policy exclusions, Renovate guard messaging, durable PR skip notices, and rate-limit warnings while keeping the workflow exit code zero.
 
 ## Self-Update Workflow (Optional)
 When `self_update.enabled: true`, Sentinel emits tasks for `src/self_update.py` to keep downstream workflows pinned to the latest major tag. Combine with branch protection and the automerge entrypoint to keep the automation stack up to date automatically.

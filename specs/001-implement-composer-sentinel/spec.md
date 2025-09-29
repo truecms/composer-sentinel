@@ -57,6 +57,7 @@ A DevSecOps engineer configures Composer Sentinel so their PHP repositories rece
 3. **Given** Sentinel upgrades one or more dependencies, **When** the durable PR body is updated, **Then** it appends a dependency update summary table that lists each package, shows previous → target versions, links to upstream release notes or changelog entries, and cites the relevant advisory identifiers.
 4. **Given** Sentinel prepares a durable PR with dependency upgrades, **When** the branch is pushed, **Then** the PR title is formatted as `sec: Updated <package>@<version>, …` listing every updated package and target version so reviewers instantly understand the scope.
 5. **Given** Sentinel runs inside a Target Repository that provides Docker registry credentials via GitHub Actions secrets, **When** the workflow pulls the Sentinel Docker image, **Then** it authenticates using those credentials, emits a warning if credentials are absent, and avoids anonymous rate limiting.
+6. **Given** the durable security branch already exists and has an open pull request that matches the configured prefix, **When** Sentinel starts, **Then** it short-circuits before composer or git operations, logs that the durable PR is already active, and exits success without attempting new pushes.
 
 ### Edge Cases
 - Sentinel runs when no advisories or abandoned packages exist.
@@ -79,6 +80,7 @@ A DevSecOps engineer configures Composer Sentinel so their PHP repositories rece
 - **FR-010**: The system MUST set the durable PR title using the `sec:` prefix followed by a comma-separated list of `vendor/package` targets and their updated versions (e.g., `sec: Updated drupal/stage_file_proxy to v3.1.6, drupal/tfa to 3.5.1`).
 - **FR-011**: The system MUST support a configurable Git author in `.github/composer-sentinel.yml`, using the supplied account (name, email, optional token secret) for durable PR pushes so that downstream workflows trigger with full permissions; documentation MUST describe granting the actor write access and default to the existing `COMPOSER_SENTINEL_TOKEN` secret when no token is specified.
 - **FR-012**: The system MUST authenticate to container registries using environment variables (`SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, `SENTINEL_DOCKER_PASSWORD` or `SENTINEL_DOCKER_TOKEN`) supplied via GitHub Actions secrets in both Source and Target repositories, logging structured warnings when credentials are missing and documenting how to configure them.
+- **FR-013**: The system MUST detect an existing durable security branch and open pull request that match the configured prefix and, when found, skip further Composer/git operations, emitting an informational notice instead of retrying the update loop.
 
 ### Key Entities *(include if feature involves data)*
 - **Durable Security Pull Request**: A single, continuously updated PR (branch prefix `deps/…`) that contains Composer lockfile changes, run summaries, and policy decisions.

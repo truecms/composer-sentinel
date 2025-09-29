@@ -53,6 +53,7 @@
 - Unknown severity issue contains current advisories and guidance.
 - Auto-merge workflow merges the PR only after status checks succeed.
 - Downstream CI workflows (e.g., build/test pipelines) trigger on the durable PR because Sentinel pushed with the configured author token.
+- When a durable PR already exists, Sentinel logs `skipped-existing-pr` and exits early without re-running Composer; review/merge the active PR before expecting new updates.
 
 ## Troubleshooting
 - **Policy validation failures**: Logs include schema pointer path; update configuration or schema simultaneously.

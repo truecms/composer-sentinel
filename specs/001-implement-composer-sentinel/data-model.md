@@ -11,8 +11,9 @@
   - `advisories_skipped` (array<SkippedAdvisory>)
   - `unknown_severity` (array<UnknownSeverityItem>)
   - `warnings` (array<string> actionable guidance)
-  - `status` (enum: `updated-pr`, `no-changes`, `blocked`)
+  - `status` (enum: `updated-pr`, `no-changes`, `blocked`, `skipped-existing-pr`)
   - `registry_auth` (RegistryCredentials reference indicating whether authenticated pull succeeded)
+  - `skip_reason` (string optional; populated when `status` starts with `skipped-`)
 - **Relationships**:
   - Links to `DurableSecurityPullRequest` (one-to-one per run)
   - Links to `UnknownSeverityIssue` (optional, updates existing issue)
@@ -130,6 +131,7 @@
 - `DependencyUpdateSummary` rows are generated from `AdvisoryResolution` data during each `SentinelRun` and appended to `DurableSecurityPullRequest.detail_sections` for PR body rendering via `render_pr.py` and `templates/pr_body.md.tmpl`.
 - Durable PR title metadata (`DurableSecurityPullRequest.title`) is regenerated each run from `AdvisoryResolution` packages to maintain the `sec:` prefix contract without losing human edits when no updates occur.
 - `RegistryCredentials` (when present) are consumed at the beginning of each `SentinelRun` to authenticate Docker pulls in both Source and Target repositories.
+- `SentinelRun.status = skipped-existing-pr` indicates Sentinel detected an active durable branch + PR and short-circuited without modifying Composer artifacts.
 
 ## Entity: DependencyUpdateSummary
 - **Purpose**: Represents a single table row rendered in the durable PR detailing dependency updates.
