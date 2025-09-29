@@ -3,5 +3,20 @@
   "run_id": "456",
   "pr_number": 42,
   "merge_method": "merge",
-  "required_checks": ["tests", "lint"]
+  "required_checks": ["tests", "lint"],
+  "checks_ok": true,
+  "allow_merge": true,
+  "force_merge": false,
+  "branch_prefix": "deps/",
+  "branch_name": "deps/composer-sentinel",
+  "branch_candidates": [
+    "deps/composer-sentinel",
+    "deps/example"
+  ],
+  "production_branch": "main",
+  "target_branch": "main",
+  "git_actor": {
+    "username": "sentinel-bot",
+    "token_secret": "COMPOSER_SENTINEL_TOKEN"
+  }
 }

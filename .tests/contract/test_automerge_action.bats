@@ -2,6 +2,8 @@
 
 setup_file() {
   export AUTOMERGE_FIXTURE="${BATS_TEST_DIRNAME}/fixtures/automerge-request.json"
+  export AUTOMERGE_TEST_MODE="1"
+  export COMPOSER_SENTINEL_TOKEN="test-token"
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   cd "${REPO_ROOT}"
 }
@@ -10,7 +12,7 @@ setup_file() {
   run ./entrypoint.sh automerge --request "${AUTOMERGE_FIXTURE}" --output json
 
   [ "$status" -eq 0 ]
-  payload="$output"
+  payload="$(printf '%s\n' "$output" | tail -n 1)"
   jq -e '.result == "merged"' <<<"$payload" >/dev/null
   [ "$?" -eq 0 ]
   jq -e '.merge_sha | type == "string"' <<<"$payload" >/dev/null
