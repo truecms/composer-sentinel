@@ -86,3 +86,22 @@ git:
 
     assert result.returncode == 0
     assert "Policy validation passed." in result.stdout
+
+
+def test_policy_validator_rejects_force_non_boolean(tmp_path: Path) -> None:
+    policy_content = """
+mode:
+  strategy: require
+  max_bump: patch
+merge_policy:
+  allow_auto_merge: true
+  force: maybe
+""".strip()
+
+    policy_path = tmp_path / "policy.yml"
+    policy_path.write_text(policy_content, encoding="utf-8")
+
+    result = run_validator(policy_path)
+
+    assert result.returncode == 1
+    assert "merge_policy/force" in result.stderr

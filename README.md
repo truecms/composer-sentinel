@@ -86,6 +86,7 @@ git:
 
 merge_policy:
   allow_auto_merge: true
+  force: false                # set true to force merges even when allow_auto_merge is false
   merge_method: squash
   target_branch: main
 
@@ -104,7 +105,7 @@ self_update:
 ```
 > ⚠️ Registry credentials (`SENTINEL_DOCKER_*`) stay in GitHub Actions secrets for both Source and Target repositories; never commit them or add them to policy files.
 
-Refer to `schemas/policy.schema.json` for the exhaustive list of fields. The Sentinel run fails fast (but exits zero) when validation errors are detected and prints actionable schema pointers.
+Refer to `schemas/policy.schema.json` for the exhaustive list of fields. Set `merge_policy.force: true` when you need Sentinel’s auto-merge entrypoint to proceed even if `allow_auto_merge` is false (for example, on emergency remediation branches). The run fails fast (but exits zero) when validation errors are detected and prints actionable schema pointers.
 
 ## Using Sentinel in Another Repository (Target Repository)
 1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).
@@ -127,7 +128,7 @@ name: Composer Sentinel
 
 on:
   schedule:
-    - cron: "0 6 * * 1"
+    - cron: "0 * * * *"
   workflow_dispatch:
 
 jobs:
@@ -141,14 +142,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 
       - name: Run Composer Sentinel
         uses: truecms/composer-sentinel/actions/sentinel@001-implement-composer-sentinel
         with:
           policy-path: .github/composer-sentinel.yml
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
           SENTINEL_GIT_NAME: "Security Bot"
           SENTINEL_GIT_EMAIL: "security-bot@example.com"
           SENTINEL_DOCKER_REGISTRY: ${{ secrets.SENTINEL_DOCKER_REGISTRY }}
@@ -162,7 +165,7 @@ name: Composer Sentinel Automerge
 
 on:
   schedule:
-    - cron: "30 6 * * 1"
+    - cron: "30 * * * *"
   workflow_dispatch:
 
 jobs:
@@ -171,15 +174,18 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      workflows: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 
       - name: Run automerge entrypoint
         uses: truecms/composer-sentinel/actions/automerge@001-implement-composer-sentinel
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
           SENTINEL_DOCKER_REGISTRY: ${{ secrets.SENTINEL_DOCKER_REGISTRY }}
           SENTINEL_DOCKER_USERNAME: ${{ secrets.SENTINEL_DOCKER_USERNAME }}
           SENTINEL_DOCKER_PASSWORD: ${{ secrets.SENTINEL_DOCKER_PASSWORD }}

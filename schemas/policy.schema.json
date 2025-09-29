@@ -60,7 +60,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "allow_auto_merge": {"type": "boolean"}
+        "allow_auto_merge": {"type": "boolean"},
+        "force": {"type": "boolean"},
+        "merge_method": {"type": "string"},
+        "target_branch": {"type": "string"}
       }
     },
     "self_update": {

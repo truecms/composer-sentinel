@@ -138,6 +138,8 @@ class Outcome:
     git_actor: Optional[str]
     git_actor_token_secret: Optional[str]
     git_actor_token_present: bool
+    allow_auto_merge: bool
+    force_auto_merge: bool
 
 
 def ensure_branch(workspace: Path, branch_name: str, production_branch: str) -> str:
@@ -329,6 +331,24 @@ def perform_run() -> Outcome:
         if candidate in {"patch", "minor", "major"}:
             policy_max_bump = candidate
     notice(f"Policy max bump set to '{policy_max_bump}'")
+
+    merge_policy_block = policy_data.get("merge_policy") if isinstance(policy_data, dict) else None
+    allow_auto_merge_policy = False
+    force_auto_merge_policy = False
+    if isinstance(merge_policy_block, dict):
+        allow_val = merge_policy_block.get("allow_auto_merge")
+        if isinstance(allow_val, bool):
+            allow_auto_merge_policy = allow_val
+        force_val = merge_policy_block.get("force")
+        if isinstance(force_val, bool):
+            force_auto_merge_policy = force_val
+
+    if force_auto_merge_policy:
+        notice("Automerge force mode enabled by policy")
+    elif allow_auto_merge_policy:
+        notice("Automerge allowed by policy")
+    else:
+        notice("Automerge disabled by policy")
 
     input_branch = (
         os.environ.get("INPUT_PRODUCTION_BRANCH")
@@ -947,6 +967,8 @@ def perform_run() -> Outcome:
         git_actor=git_actor_username,
         git_actor_token_secret=git_actor_token_secret,
         git_actor_token_present=actor_token_available,
+        allow_auto_merge=allow_auto_merge_policy,
+        force_auto_merge=force_auto_merge_policy,
     )
 
 
@@ -987,6 +1009,10 @@ payload = {
         "username": outcome.git_actor,
         "token_secret": outcome.git_actor_token_secret,
         "token_present": outcome.git_actor_token_present,
+    },
+    "merge_policy": {
+        "allow_auto_merge": outcome.allow_auto_merge,
+        "force": outcome.force_auto_merge,
     },
     "renovate_guard_mode": (
         os.environ.get("INPUT_RENOVATE_GUARD_MODE")
@@ -1031,6 +1057,8 @@ policy_path = (workspace / policy_input).resolve()
 
 git_actor = None
 git_actor_token_secret = None
+allow_auto_merge = False
+force_auto_merge = False
 
 if policy_path.exists():
     try:
@@ -1048,6 +1076,14 @@ if policy_path.exists():
                         git_actor = username.strip()
                     if isinstance(token_secret, str) and token_secret.strip():
                         git_actor_token_secret = token_secret.strip()
+            merge_policy_block = policy_data.get("merge_policy")
+            if isinstance(merge_policy_block, dict):
+                allow_val = merge_policy_block.get("allow_auto_merge")
+                force_val = merge_policy_block.get("force")
+                if isinstance(allow_val, bool):
+                    allow_auto_merge = allow_val
+                if isinstance(force_val, bool):
+                    force_auto_merge = force_val
     except Exception as exc:  # pragma: no cover
         print(
             f"::warning::Failed to parse policy file for automerge request: {exc}",
@@ -1064,7 +1100,8 @@ payload = {
     "merge_method": "merge",
     "required_checks": [],
     "checks_ok": False,
-    "allow_merge": False,
+    "allow_merge": allow_auto_merge or force_auto_merge,
+    "force_merge": force_auto_merge,
     "git_actor": {
         "username": git_actor,
         "token_secret": git_actor_token_secret,
