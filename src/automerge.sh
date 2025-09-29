@@ -77,66 +77,446 @@ esac
 python3 - "${REQUEST}" "${SIMULATE}" <<'PY'
 import hashlib
 import json
+import os
 import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+SUCCESS_CHECK_CONCLUSIONS = {"success", "neutral", "skipped"}
+SUCCESS_STATUS_STATES = {"success"}
+SIMULATION_PENDING = "pending"
+SIMULATION_BLOCKED = "blocked"
+
+
+class GitHubError(Exception):
+    def __init__(self, status: int, payload: Any):
+        self.status = status
+        self.payload = payload
+        message = payload.get("message") if isinstance(payload, dict) else str(payload)
+        super().__init__(message)
+
+
+def log(level: str, message: str) -> None:
+    print(f"::{level}::{message}", file=sys.stderr)
+
+
+def group(title: str) -> None:
+    print(f"::group::{title}", file=sys.stderr)
+
+
+def endgroup() -> None:
+    print("::endgroup::", file=sys.stderr)
+
+
+def read_payload(path: Path) -> Dict[str, Any]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        log("error", f"Failed to parse request JSON: {exc}")
+        sys.exit(65)
+
+
+def normalise_string_list(value: Any) -> List[str]:
+    if isinstance(value, list):
+        result = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                candidate = item.strip()
+                if candidate not in result:
+                    result.append(candidate)
+        return result
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+def hashed_merge_sha(repo: str, run_id: str, pr_number: int, branch_name: Optional[str]) -> str:
+    key = f"{repo}:{run_id}:{pr_number}:{branch_name or ''}"
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()
+
+
+class GitHubAPI:
+    def __init__(self, repo: str, token: str):
+        self.repo = repo
+        self.token = token
+        self.base_url = f"https://api.github.com/repos/{repo}"
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        data: Optional[Dict[str, Any]] = None,
+        accept: Optional[str] = None,
+    ) -> Tuple[int, Any]:
+        query = ""
+        if params:
+            encoded = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+            if encoded:
+                query = f"?{encoded}"
+        url = f"{self.base_url}{path}{query}"
+        body = None
+        if data is not None:
+            body = json.dumps(data).encode("utf-8")
+        request = urllib.request.Request(url, data=body, method=method.upper())
+        request.add_header("Authorization", f"Bearer {self.token}")
+        request.add_header("Accept", accept or "application/vnd.github+json")
+        request.add_header("User-Agent", "composer-sentinel-automerge/1.0")
+        if body is not None:
+            request.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                charset = response.headers.get_content_charset() or "utf-8"
+                raw = response.read()
+                if not raw:
+                    return response.getcode(), None
+                try:
+                    return response.getcode(), json.loads(raw.decode(charset))
+                except json.JSONDecodeError:
+                    return response.getcode(), raw.decode(charset)
+        except urllib.error.HTTPError as exc:
+            error_raw = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(error_raw)
+            except json.JSONDecodeError:
+                parsed = {"message": error_raw.strip() or f"HTTP {exc.code}"}
+            raise GitHubError(exc.code, parsed)
+
+    def get_pull(self, number: int) -> Dict[str, Any]:
+        _, data = self._request("GET", f"/pulls/{number}")
+        return data or {}
+
+    def list_open_pulls(
+        self,
+        *,
+        head: Optional[str] = None,
+        per_page: int = 100,
+        max_pages: int = 5,
+    ) -> List[Dict[str, Any]]:
+        pulls: List[Dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            params: Dict[str, Any] = {"state": "open", "per_page": per_page, "page": page}
+            if head:
+                params["head"] = head
+            _, data = self._request("GET", "/pulls", params=params)
+            if not isinstance(data, list):
+                break
+            pulls.extend(data)
+            if len(data) < per_page:
+                break
+        return pulls
+
+    def get_commit_status(self, sha: str) -> Dict[str, Any]:
+        _, data = self._request("GET", f"/commits/{sha}/status")
+        return data or {}
+
+    def get_check_suites(self, sha: str) -> List[Dict[str, Any]]:
+        _, data = self._request("GET", f"/commits/{sha}/check-suites")
+        suites = data.get("check_suites") if isinstance(data, dict) else None
+        return suites or []
+
+    def get_check_runs_for_suite(self, suite_id: int) -> List[Dict[str, Any]]:
+        _, data = self._request("GET", f"/check-suites/{suite_id}/check-runs")
+        runs = data.get("check_runs") if isinstance(data, dict) else None
+        return runs or []
+
+    def merge_pull(self, number: int, method: str) -> Dict[str, Any]:
+        _, data = self._request(
+            "PUT",
+            f"/pulls/{number}/merge",
+            data={"merge_method": method},
+        )
+        return data or {}
+
+    def update_pull_base(self, number: int, base: str) -> Dict[str, Any]:
+        _, data = self._request("PATCH", f"/pulls/{number}", data={"base": base})
+        return data or {}
+
+
+def select_token(payload: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    git_actor = payload.get("git_actor") if isinstance(payload, dict) else None
+    preferred_secret = None
+    if isinstance(git_actor, dict):
+        token_secret = git_actor.get("token_secret")
+        if isinstance(token_secret, str) and token_secret.strip():
+            preferred_secret = token_secret.strip()
+    candidates: List[Tuple[str, str]] = []
+    if preferred_secret:
+        env_value = os.environ.get(preferred_secret)
+        if env_value:
+            candidates.append((preferred_secret, env_value))
+    for env_var in ("GITHUB_TOKEN", "COMPOSER_SENTINEL_TOKEN"):
+        env_value = os.environ.get(env_var)
+        if env_value:
+            candidates.append((env_var, env_value))
+    if not candidates:
+        return None, None
+    return candidates[0]
+
+
+def discover_pull_request(
+    api: GitHubAPI,
+    repo: str,
+    pr_number: int,
+    branch_candidates: List[str],
+    branch_prefix: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    owner = repo.split("/", 1)[0] if "/" in repo else repo
+    if pr_number > 0:
+        log("notice", f"Attempting to load PR #{pr_number}")
+        return api.get_pull(pr_number)
+    for candidate in branch_candidates:
+        head_ref = f"{owner}:{candidate}"
+        pulls = api.list_open_pulls(head=head_ref, per_page=1, max_pages=1)
+        if pulls:
+            log("notice", f"Found PR via head ref {head_ref}")
+            return pulls[0]
+    pulls = api.list_open_pulls()
+    if branch_prefix:
+        for pull in pulls:
+            head_ref = (pull.get("head") or {}).get("ref")
+            if isinstance(head_ref, str) and head_ref.startswith(branch_prefix):
+                log("notice", f"Selected PR #{pull.get('number')} matching prefix '{branch_prefix}'")
+                return pull
+    return pulls[0] if pulls else None
+
+
+def wait_for_mergeable(api: GitHubAPI, number: int, attempts: int = 5, delay: float = 1.0) -> Dict[str, Any]:
+    pr_data: Dict[str, Any] = {}
+    for attempt in range(1, attempts + 1):
+        pr_data = api.get_pull(number)
+        mergeable = pr_data.get("mergeable")
+        mergeable_state = pr_data.get("mergeable_state")
+        log("notice", f"PR #{number} mergeable_state='{mergeable_state}' mergeable={mergeable}")
+        if mergeable is not None:
+            break
+        time.sleep(delay)
+        delay = min(delay * 2, 5.0)
+    return pr_data
+
+
+def evaluate_required_checks(
+    api: GitHubAPI,
+    sha: str,
+    required_checks: List[str],
+) -> Tuple[bool, List[str]]:
+    summaries: List[str] = []
+    all_ok = True
+    status_payload = api.get_commit_status(sha)
+    status_map: Dict[str, str] = {}
+    for entry in status_payload.get("statuses", []):
+        context = entry.get("context")
+        state = entry.get("state")
+        if isinstance(context, str) and isinstance(state, str):
+            status_map[context] = state
+    check_map: Dict[str, str] = {}
+    for suite in api.get_check_suites(sha):
+        suite_id = suite.get("id")
+        if not isinstance(suite_id, int):
+            continue
+        for run in api.get_check_runs_for_suite(suite_id):
+            name = run.get("name")
+            conclusion = run.get("conclusion")
+            status = run.get("status")
+            if isinstance(name, str):
+                check_map[name] = conclusion or status or "unknown"
+    for check in required_checks:
+        if check in check_map:
+            outcome = check_map[check]
+            summaries.append(f"Check run '{check}' -> {outcome}")
+            if str(outcome).lower() not in SUCCESS_CHECK_CONCLUSIONS:
+                all_ok = False
+        elif check in status_map:
+            outcome = status_map[check]
+            summaries.append(f"Status '{check}' -> {outcome}")
+            if str(outcome).lower() not in SUCCESS_STATUS_STATES:
+                all_ok = False
+        else:
+            summaries.append(f"Check '{check}' missing on commit {sha}")
+            all_ok = False
+    return all_ok, summaries
+
 
 request_path = Path(sys.argv[1])
 simulate = sys.argv[2]
 
-try:
-    payload = json.loads(request_path.read_text())
-except json.JSONDecodeError as exc:  # pragma: no cover - defensive
-    print(f"::error::Failed to parse request JSON: {exc}", file=sys.stderr)
-    sys.exit(65)
-
+payload = read_payload(request_path)
 repo = payload.get("repo", "unknown/repo")
 run_id = str(payload.get("run_id", "0"))
-pr_number = int(payload.get("pr_number", 0)) or 0
-merge_method = payload.get("merge_method", "merge")
-required_checks = payload.get("required_checks", [])
-checks_ok = payload.get("checks_ok", True)
-allow_merge = payload.get("allow_merge", True)
-force_merge = payload.get("force_merge", False)
+pr_number = int(payload.get("pr_number", 0)) if payload.get("pr_number") else 0
+merge_method = str(payload.get("merge_method", "merge") or "merge").lower()
+required_checks = normalise_string_list(payload.get("required_checks", []))
+checks_ok_flag = bool(payload.get("checks_ok", not required_checks))
+allow_merge = bool(payload.get("allow_merge", False))
+force_merge = bool(payload.get("force_merge", False))
+branch_prefix = payload.get("branch_prefix")
+branch_name = payload.get("branch_name")
+branch_candidates = normalise_string_list(payload.get("branch_candidates", []))
+production_branch = payload.get("production_branch")
+target_branch = payload.get("target_branch") or production_branch
 
-if simulate == "pending":
-    result = {
-        "result": "skipped",
-        "reason": "Required checks still pending or failing.",
-    }
-    print(json.dumps(result))
+if not branch_candidates and branch_name:
+    branch_candidates = [branch_name]
+
+if simulate == SIMULATION_PENDING:
+    print(json.dumps({"result": "skipped", "reason": "Required checks still pending or failing."}))
     sys.exit(0)
-
-if simulate == "blocked":
-    result = {
-        "result": "blocked",
-        "reason": "Policy requires manual approval before merging.",
-    }
-    print(json.dumps(result))
+if simulate == SIMULATION_BLOCKED:
+    print(json.dumps({"result": "blocked", "reason": "Policy requires manual approval before merging."}))
     sys.exit(0)
 
 if not allow_merge and not force_merge:
+    print(json.dumps({"result": "blocked", "reason": "Auto-merge disabled by policy."}))
+    sys.exit(0)
+
+if required_checks and not checks_ok_flag:
+    print(json.dumps({"result": "skipped", "reason": "Required checks marked as failing in request payload."}))
+    sys.exit(0)
+
+test_mode = os.environ.get("AUTOMERGE_TEST_MODE")
+if test_mode:
+    group("Automerge Request Summary")
+    log("notice", f"Repository: {repo}")
+    log("notice", f"Branch candidates: {branch_candidates or ['<unknown>']}")
+    log("notice", f"Merge method: {merge_method}")
+    log("notice", f"Required checks: {required_checks or ['<none>']}")
+    log("notice", f"Allow merge: {allow_merge} force: {force_merge}")
+    endgroup()
+    if required_checks and not checks_ok_flag:
+        print(json.dumps({"result": "skipped", "reason": "Checks not satisfied in test mode."}))
+        sys.exit(0)
+    merge_sha = hashed_merge_sha(repo, run_id, pr_number, branch_name)
     result = {
-        "result": "blocked",
-        "reason": "Auto-merge disabled by policy.",
+        "result": "merged",
+        "merge_sha": merge_sha,
+        "method": merge_method,
+        "number": pr_number,
+        "branch": branch_name,
     }
     print(json.dumps(result))
     sys.exit(0)
 
-if not checks_ok and required_checks:
-    result = {
-        "result": "skipped",
-        "reason": "One or more required checks have not succeeded.",
-    }
-    print(json.dumps(result))
+secret_name, token_value = select_token(payload)
+if not token_value:
+    log("error", "No GitHub token available for automerge.")
+    print(json.dumps({"result": "blocked", "reason": "Missing GitHub token for automerge."}))
     sys.exit(0)
 
-merge_sha = hashlib.sha1(f"{repo}:{run_id}:{pr_number}".encode()).hexdigest()
+api = GitHubAPI(repo, token_value)
 
-result = {
-    "result": "merged",
-    "merge_sha": merge_sha,
-    "method": merge_method,
-}
+group("Automerge Request Summary")
+log("notice", f"Repository: {repo}")
+log("notice", f"Merge method: {merge_method}")
+log("notice", f"Branch candidates: {branch_candidates or ['<unknown>']}")
+log("notice", f"Target branch: {target_branch or '<unspecified>'}")
+log("notice", f"Required checks: {required_checks or ['<none>']}")
+log("notice", f"Allow merge: {allow_merge} force: {force_merge}")
+if secret_name:
+    log("notice", f"Using token from '{secret_name}' environment variable")
+endgroup()
 
-print(json.dumps(result))
+pr_data = discover_pull_request(api, repo, pr_number, branch_candidates, branch_prefix)
+if not pr_data:
+    log("warning", "No open pull request found for durable branch.")
+    print(json.dumps({"result": "skipped", "reason": "No open durable pull request found."}))
+    sys.exit(0)
+
+pr_number = pr_data.get("number")
+if not pr_number:
+    log("warning", "Discovered pull request missing number.")
+    print(json.dumps({"result": "skipped", "reason": "Unable to determine pull request number."}))
+    sys.exit(0)
+
+html_url = pr_data.get("html_url")
+head = pr_data.get("head") or {}
+base = pr_data.get("base") or {}
+head_sha = head.get("sha")
+head_ref = head.get("ref")
+base_ref = base.get("ref")
+log("notice", f"Evaluating PR #{pr_number} ({html_url or 'no url'})")
+log("notice", f"Head ref '{head_ref}' @ {head_sha}")
+log("notice", f"Base ref '{base_ref}'")
+
+if target_branch and base_ref and target_branch != base_ref:
+    group("Re-target Pull Request")
+    log("notice", f"Updating PR base from {base_ref} to {target_branch}")
+    try:
+        api.update_pull_base(int(pr_number), target_branch)
+        log("notice", "Retargeted pull request base branch")
+    except GitHubError as exc:
+        log("warning", f"Failed to retarget base branch: {exc}")
+    endgroup()
+    pr_data = api.get_pull(int(pr_number))
+    base = pr_data.get("base") or {}
+    base_ref = base.get("ref")
+
+pr_data = wait_for_mergeable(api, int(pr_number))
+mergeable_state = pr_data.get("mergeable_state")
+mergeable_flag = pr_data.get("mergeable")
+
+if mergeable_flag is False:
+    reason = f"Pull request mergeable_state='{mergeable_state}'" if mergeable_state else "Pull request not mergeable"
+    log("warning", reason)
+    print(json.dumps({"result": "skipped", "reason": reason, "number": pr_number}))
+    sys.exit(0)
+
+if isinstance(mergeable_state, str) and mergeable_state.lower() in {"blocked", "draft"}:
+    reason = f"Pull request mergeable_state='{mergeable_state}'"
+    log("warning", reason)
+    print(json.dumps({"result": "skipped", "reason": reason, "number": pr_number}))
+    sys.exit(0)
+
+if not isinstance(head_sha, str) or not head_sha:
+    log("error", "Unable to determine head commit SHA for pull request.")
+    print(json.dumps({"result": "skipped", "reason": "Missing head commit SHA.", "number": pr_number}))
+    sys.exit(0)
+
+if required_checks:
+    group("Required Check Evaluation")
+    try:
+        checks_ok, summaries = evaluate_required_checks(api, head_sha, required_checks)
+        for summary in summaries:
+            level = "notice" if "->" in summary and "missing" not in summary.lower() else "warning"
+            log(level, summary)
+        if not checks_ok:
+            endgroup()
+            print(json.dumps({"result": "skipped", "reason": "Required checks not successful.", "number": pr_number}))
+            sys.exit(0)
+    except GitHubError as exc:
+        log("error", f"Failed to evaluate required checks: {exc}")
+        endgroup()
+        print(json.dumps({"result": "skipped", "reason": "Failed to evaluate required checks.", "number": pr_number}))
+        sys.exit(0)
+    endgroup()
+
+group("Merge Attempt")
+try:
+    merge_response = api.merge_pull(int(pr_number), merge_method)
+    merged = merge_response.get("merged")
+    sha = merge_response.get("sha") or hashed_merge_sha(repo, run_id, int(pr_number), head_ref)
+    if merged:
+        log("notice", f"Merged PR #{pr_number} using method '{merge_method}' -> {sha}")
+        result = {
+            "result": "merged",
+            "merge_sha": sha,
+            "method": merge_method,
+            "number": pr_number,
+            "url": html_url,
+        }
+        print(json.dumps(result))
+    else:
+        message = merge_response.get("message") or "Merge API returned without merging."
+        log("warning", message)
+        print(json.dumps({"result": "skipped", "reason": message, "number": pr_number}))
+except GitHubError as exc:
+    detail = exc.payload.get("message") if isinstance(exc.payload, dict) else str(exc)
+    log("warning", f"Merge attempt failed: {detail}")
+    print(json.dumps({"result": "skipped", "reason": detail, "number": pr_number}))
+finally:
+    endgroup()
 PY

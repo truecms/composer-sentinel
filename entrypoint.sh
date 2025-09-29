@@ -1038,10 +1038,81 @@ create_automerge_request() {
   python3 - "$output" <<'PY'
 import json
 import os
+import re
 import sys
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
+DEFAULT_BRANCH_PREFIX = "deps/"
+DEFAULT_BRANCH_COMPONENT = "composer-sentinel"
+DEFAULT_PRODUCTION_BRANCH = "main"
+
+
+def load_policy(path: Path) -> Dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        import yaml  # type: ignore
+
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return loaded
+        return {}
+    except Exception as exc:  # pragma: no cover
+        print(
+            f"::warning::Failed to parse policy file for automerge request: {exc}",
+            file=sys.stderr,
+        )
+        return {}
+
+
+def extract_branch(data: Dict[str, Any]) -> Optional[str]:
+    pr_section = data.get("pr") if isinstance(data, dict) else None
+    if isinstance(pr_section, dict):
+        base = pr_section.get("base")
+        if isinstance(base, str) and base.strip():
+            return base.strip()
+    merge_policy = data.get("merge_policy") if isinstance(data, dict) else None
+    if isinstance(merge_policy, dict):
+        target = merge_policy.get("target_branch")
+        if isinstance(target, str) and target.strip():
+            return target.strip()
+    return None
+
+
+def extract_branch_prefix(data: Dict[str, Any]) -> Optional[str]:
+    pr_section = data.get("pr") if isinstance(data, dict) else None
+    if isinstance(pr_section, dict):
+        prefix = pr_section.get("branch_prefix")
+        if isinstance(prefix, str) and prefix.strip():
+            return prefix.strip()
+    return None
+
+
+def extract_merge_method(data: Dict[str, Any]) -> Optional[str]:
+    merge_policy = data.get("merge_policy") if isinstance(data, dict) else None
+    if isinstance(merge_policy, dict):
+        method = merge_policy.get("merge_method")
+        if isinstance(method, str) and method.strip():
+            return method.strip()
+    return None
+
+
+def parse_required_checks(raw_value: Optional[str]) -> List[str]:
+    if not raw_value:
+        return []
+    checks: List[str] = []
+    for chunk in raw_value.replace("\n", ",").split(","):
+        candidate = chunk.strip()
+        if candidate and candidate not in checks:
+            checks.append(candidate)
+    return checks
+
+
+def sanitize_branch_component(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", value)
+
 
 output_path = Path(os.environ.get("AUTOMERGE_REQUEST_PATH"))
 repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
@@ -1054,56 +1125,106 @@ policy_input = (
 )
 workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
 policy_path = (workspace / policy_input).resolve()
+policy_data = load_policy(policy_path)
 
-git_actor = None
-git_actor_token_secret = None
-allow_auto_merge = False
-force_auto_merge = False
+repo_name = repo.split("/")[-1] if repo and "/" in repo else repo
 
-if policy_path.exists():
-    try:
-        import yaml  # type: ignore
+merge_policy_block = policy_data.get("merge_policy") if isinstance(policy_data, dict) else None
+allow_auto_merge_policy = False
+force_auto_merge_policy = False
+merge_method_policy = None
+if isinstance(merge_policy_block, dict):
+    allow_val = merge_policy_block.get("allow_auto_merge")
+    force_val = merge_policy_block.get("force")
+    if isinstance(allow_val, bool):
+        allow_auto_merge_policy = allow_val
+    if isinstance(force_val, bool):
+        force_auto_merge_policy = force_val
+    merge_method_policy = extract_merge_method(policy_data)
 
-        policy_data = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
-        if isinstance(policy_data, dict):
-            git_block = policy_data.get("git")
-            if isinstance(git_block, dict):
-                actor_block = git_block.get("actor")
-                if isinstance(actor_block, dict):
-                    username = actor_block.get("username")
-                    token_secret = actor_block.get("token_secret")
-                    if isinstance(username, str) and username.strip():
-                        git_actor = username.strip()
-                    if isinstance(token_secret, str) and token_secret.strip():
-                        git_actor_token_secret = token_secret.strip()
-            merge_policy_block = policy_data.get("merge_policy")
-            if isinstance(merge_policy_block, dict):
-                allow_val = merge_policy_block.get("allow_auto_merge")
-                force_val = merge_policy_block.get("force")
-                if isinstance(allow_val, bool):
-                    allow_auto_merge = allow_val
-                if isinstance(force_val, bool):
-                    force_auto_merge = force_val
-    except Exception as exc:  # pragma: no cover
-        print(
-            f"::warning::Failed to parse policy file for automerge request: {exc}",
-            file=sys.stderr,
-        )
+input_merge_method = (
+    os.environ.get("INPUT_MERGE_METHOD")
+    or os.environ.get("INPUT_MERGE-METHOD")
+    or ""
+).strip()
+merge_method = input_merge_method or (merge_method_policy or "merge")
+if merge_method.lower() not in {"merge", "squash", "rebase"}:
+    merge_method = "merge"
 
-if git_actor and not git_actor_token_secret:
+input_branch_override = (
+    os.environ.get("INPUT_PRODUCTION_BRANCH")
+    or os.environ.get("INPUT_PRODUCTION-BRANCH")
+    or ""
+).strip()
+policy_branch = extract_branch(policy_data)
+
+if input_branch_override and (
+    not policy_branch
+    or input_branch_override.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
+):
+    production_branch = input_branch_override
+elif policy_branch:
+    production_branch = policy_branch
+else:
+    production_branch = DEFAULT_PRODUCTION_BRANCH
+
+branch_prefix = extract_branch_prefix(policy_data) or DEFAULT_BRANCH_PREFIX
+main_branch_component = sanitize_branch_component(DEFAULT_BRANCH_COMPONENT)
+branch_name = f"{branch_prefix}{main_branch_component}"
+branch_candidates: List[str] = [branch_name]
+if repo_name:
+    repo_component = sanitize_branch_component(repo_name)
+    legacy_candidate = f"{branch_prefix}{repo_component}"
+    if legacy_candidate not in branch_candidates:
+        branch_candidates.append(legacy_candidate)
+
+required_checks_raw = (
+    os.environ.get("INPUT_REQUIRED_CHECKS")
+    or os.environ.get("INPUT_REQUIRED-CHECKS")
+)
+required_checks = parse_required_checks(required_checks_raw)
+
+allow_auto_merge = allow_auto_merge_policy
+force_auto_merge = force_auto_merge_policy
+
+git_actor_username: Optional[str] = None
+git_actor_token_secret: Optional[str] = None
+if isinstance(policy_data, dict):
+    git_block = policy_data.get("git")
+    if isinstance(git_block, dict):
+        actor_block = git_block.get("actor")
+        if isinstance(actor_block, dict):
+            username_val = actor_block.get("username")
+            token_secret_val = actor_block.get("token_secret")
+            if isinstance(username_val, str) and username_val.strip():
+                git_actor_username = username_val.strip()
+            if isinstance(token_secret_val, str) and token_secret_val.strip():
+                git_actor_token_secret = token_secret_val.strip()
+
+if git_actor_username and not git_actor_token_secret:
     git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
 
-payload = {
+payload: Dict[str, Any] = {
     "repo": repo,
     "run_id": run_id,
+    "policy_path": str(policy_path),
     "pr_number": 0,
-    "merge_method": "merge",
-    "required_checks": [],
-    "checks_ok": False,
-    "allow_merge": allow_auto_merge or force_auto_merge,
+    "branch_prefix": branch_prefix,
+    "branch_name": branch_name,
+    "branch_candidates": branch_candidates,
+    "production_branch": production_branch,
+    "target_branch": (
+        merge_policy_block.get("target_branch")
+        if isinstance(merge_policy_block, dict) and merge_policy_block.get("target_branch")
+        else production_branch
+    ),
+    "merge_method": merge_method.lower(),
+    "required_checks": required_checks,
+    "checks_ok": not required_checks,
+    "allow_merge": allow_auto_merge,
     "force_merge": force_auto_merge,
     "git_actor": {
-        "username": git_actor,
+        "username": git_actor_username,
         "token_secret": git_actor_token_secret,
     },
 }
