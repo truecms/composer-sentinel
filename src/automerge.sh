@@ -96,6 +96,7 @@ merge_method = payload.get("merge_method", "merge")
 required_checks = payload.get("required_checks", [])
 checks_ok = payload.get("checks_ok", True)
 allow_merge = payload.get("allow_merge", True)
+force_merge = payload.get("force_merge", False)
 
 if simulate == "pending":
     result = {
@@ -113,7 +114,7 @@ if simulate == "blocked":
     print(json.dumps(result))
     sys.exit(0)
 
-if not allow_merge:
+if not allow_merge and not force_merge:
     result = {
         "result": "blocked",
         "reason": "Auto-merge disabled by policy.",

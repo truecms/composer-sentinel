@@ -109,6 +109,7 @@ git:
 
 merge_policy:
   allow_auto_merge: true
+  force: false                # set true to merge even when allow_auto_merge is false
   merge_method: squash          # merge | squash | rebase
   target_branch: main           # usually same as pr.base
 
@@ -142,7 +143,9 @@ sync:
 # Sentinel infers git author identity from git.actor. When `token_secret` is
 # omitted the default `COMPOSER_SENTINEL_TOKEN` secret is used; workflows must
 # expose that variable so durable PR pushes originate from a user token and do
-# not suppress downstream workflows.
+# not suppress downstream workflows. Setting `merge_policy.force: true` overrides
+# `allow_auto_merge` and allows the automerge workflow to proceed even when
+# policy gates would normally block it (use sparingly).
 ```
 
 Notes:

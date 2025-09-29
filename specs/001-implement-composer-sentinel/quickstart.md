@@ -37,9 +37,10 @@
    - Durable PR includes run summary tables and skipped advisories with policy citations.
    - Dependency update detail table displays package, version delta, advisory IDs, and release notes/changelog links sourced from Packagist or repository metadata.
    - Durable PR author shows the configured service account; GitHub UI indicates the run came from a user token (workflow triggers should fire).
-   - Workflow logs include `docker login` success (or a warning explaining that credentials were missing and anonymous pulls are rate limited).
-   - PR title follows `sec: Updated <package> to <version>` format, listing every dependency touched during the run.
-   - Consolidated unknown severity issue created/updated if needed.
+ - Workflow logs include `docker login` success (or a warning explaining that credentials were missing and anonymous pulls are rate limited).
+ - PR title follows `sec: Updated <package> to <version>` format, listing every dependency touched during the run.
+ - Consolidated unknown severity issue created/updated if needed.
+  - Auto-merge behaviour honours `merge_policy.force`; when set to true Sentinel will proceed even if `allow_auto_merge` is false (useful for emergency remediations).
 8. **Enable self-update (optional)**: Set `self_update.enabled: true` and verify workflow glob matches consumer workflows.
 
 > Tip: Run `.tests/perf/test_large_lockfile.sh` locally before shipping to ensure Sentinel still processes 2,000 advisories within the 10-minute SLO.
