@@ -28,6 +28,9 @@ paths:
                   type: array
                   items:
                     type: string
+                force_merge:
+                  type: boolean
+                  description: "Indicates policy force merge was requested. Checks must still pass; conflicts return 409 and trigger escalation."
       responses:
         "200":
           description: Durable PR merged successfully.

@@ -51,6 +51,9 @@
 - [ ] **T037 [P]** Author failing integration test `/.tests/integration/test_durable_pr_title.py` asserting the durable PR title uses the `sec:` prefix and enumerates each updated package with its target version.
 - [ ] **T038** Extend `src/sentinel.sh` (or associated GitHub client helper) to compose and set the durable PR title according to the `sec:` convention, preserving existing title when no updates occur.
 - [ ] **T039** Document the PR title convention in `templates/pr_body.md.tmpl` comments and update any operator messaging (`src/render_pr.py`) to warn when the title diverges from the expected `sec:` format.
+- [ ] **T040 [P]** Add contract/integration coverage ensuring `merge_policy.force` still requires required status checks to succeed before automerge proceeds.
+- [ ] **T041** Update `src/automerge.sh` and related helpers to raise/update a GitHub issue when merge conflicts prevent sentinel from completing, even in force mode; include unit coverage.
+- [ ] **T042** Extend documentation (README, quickstart, policy spec) with guidance on force merges, conflict escalation, and check requirements once implementation lands.
 - [ ] **T040 [P]** Author failing integration test `/.tests/integration/test_registry_auth.py` ensuring Sentinel logs into the configured Docker registry using environment variables and falls back to warnings when credentials are absent.
 - [ ] **T041** Implement registry authentication helper (e.g., `src/docker_auth.sh`) that reads `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, and `SENTINEL_DOCKER_PASSWORD`/`SENTINEL_DOCKER_TOKEN`, performing `docker login` before image pulls and sanitising logs.
 - [ ] **T042** Wire registry authentication into `entrypoint.sh`/workflow invocation paths so both Source and Target repositories attempt login prior to pulling the Sentinel image, emitting structured warnings on failure.
@@ -81,6 +84,9 @@
 - T037 depends on durable PR integration scaffolding from T008, renderer scaffolding from T015, and policy documentation from T021.
 - T038 depends on sentinel core orchestration (T012–T014) and GitHub client utilities (T022).
 - T039 depends on template updates (T021), renderer enhancements (T035), and title setting logic (T038).
+- T040 depends on automerge wiring (T036) and should run before implementing conflict handling (T041).
+- T041 depends on T012–T015 and T036, and should follow the new tests from T040.
+- T042 depends on T036, T040, and T041 to ensure docs reflect actual behaviour.
 - T040 depends on integration scaffolding from T008 and Docker tooling from T001.
 - T041 depends on registry tests from T040 and sentinel orchestration (T012–T014).
 - T042 depends on registry helper (T041) and GitHub workflow integrations (T022).

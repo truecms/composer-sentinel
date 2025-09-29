@@ -112,6 +112,8 @@ merge_policy:
   force: false                # set true to merge even when allow_auto_merge is false
   merge_method: squash          # merge | squash | rebase
   target_branch: main           # usually same as pr.base
+  # Regardless of force, all required status checks must succeed; if Sentinel
+  # encounters merge conflicts it skips the merge and raises/updates a GitHub issue.
 
 self_update:
   enabled: false

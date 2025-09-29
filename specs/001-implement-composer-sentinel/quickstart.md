@@ -37,10 +37,10 @@
    - Durable PR includes run summary tables and skipped advisories with policy citations.
    - Dependency update detail table displays package, version delta, advisory IDs, and release notes/changelog links sourced from Packagist or repository metadata.
    - Durable PR author shows the configured service account; GitHub UI indicates the run came from a user token (workflow triggers should fire).
- - Workflow logs include `docker login` success (or a warning explaining that credentials were missing and anonymous pulls are rate limited).
- - PR title follows `sec: Updated <package> to <version>` format, listing every dependency touched during the run.
- - Consolidated unknown severity issue created/updated if needed.
-  - Auto-merge behaviour honours `merge_policy.force`; when set to true Sentinel will proceed even if `allow_auto_merge` is false (useful for emergency remediations).
+   - Workflow logs include `docker login` success (or a warning explaining that credentials were missing and anonymous pulls are rate limited).
+   - PR title follows `sec: Updated <package> to <version>` format, listing every dependency touched during the run.
+   - Consolidated unknown severity issue created/updated if needed.
+   - Auto-merge behaviour honours `merge_policy.force`; even in force mode Sentinel still requires required status checks to succeed before merging.
 8. **Enable self-update (optional)**: Set `self_update.enabled: true` and verify workflow glob matches consumer workflows.
 
 > Tip: Run `.tests/perf/test_large_lockfile.sh` locally before shipping to ensure Sentinel still processes 2,000 advisories within the 10-minute SLO.
@@ -52,7 +52,7 @@
 - Logs show structured summary sections (resolved/skipped/unknown severity), note when release notes enrichment falls back to default links, confirm when the PR title already reflects the `sec:` convention, and record Docker login outcomes (success or warning about unauthenticated pulls).
 - PR body updates and issue sync succeed via the retry-aware CLI even when GitHub surfaces pagination or rate-limit warnings.
 - Unknown severity issue contains current advisories and guidance.
-- Auto-merge workflow merges the PR only after status checks succeed.
+- Auto-merge workflow merges the PR only after status checks succeed; when a conflict is detected, Sentinel skips the merge and files/updates a GitHub issue with remediation details.
 - Downstream CI workflows (e.g., build/test pipelines) trigger on the durable PR because Sentinel pushed with the configured author token.
 - When a durable PR already exists, Sentinel logs `skipped-existing-pr` and exits early without re-running Composer; review/merge the active PR before expecting new updates.
 
