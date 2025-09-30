@@ -632,10 +632,15 @@ def perform_run() -> Outcome:
                     text=True,
                 )
             return True
-        except subprocess.CalledProcessError as exc:
+        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+            detail = (
+                exc.stderr.strip()
+                if isinstance(exc, subprocess.CalledProcessError) and exc.stderr
+                else str(exc)
+            )
             warning(
                 "Failed to install requested PHP runtime "
-                + f"{version_label}: {exc.stderr.strip() if exc.stderr else exc}"
+                + f"{version_label}: {detail}"
             )
         return False
 
