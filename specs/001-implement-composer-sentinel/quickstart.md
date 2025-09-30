@@ -20,6 +20,10 @@
      branch: main
      workflow_sync: true
 
+   runtime:
+     php:
+       version: "8.4"
+
    git:
      actor:
        username: service-account

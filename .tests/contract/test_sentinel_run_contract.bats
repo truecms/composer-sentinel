@@ -11,7 +11,7 @@ setup_file() {
   run ./entrypoint.sh sentinel --request "${SENTINEL_FIXTURE}" --output json
 
   [ "$status" -eq 0 ]
-  payload="$output"
+  payload="$(printf '%s\n' "$output" | tail -n 1)"
 
   jq -e '.pr.number' <<<"$payload" >/dev/null
   [ "$?" -eq 0 ]
