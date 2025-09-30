@@ -9,7 +9,7 @@ inputs:
   production-branch:
     description: "Branch to sync before applying updates."
     required: false
-    default: "main"
+    default: ""
   allow-self-update:
     description: "Allow self-update workflow adjustments during the run."
     required: false

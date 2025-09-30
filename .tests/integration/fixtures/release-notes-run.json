@@ -1,0 +1,27 @@
+{
+  "repo": "truecms/example",
+  "run_id": "1001",
+  "policy_path": ".github/composer-sentinel.yml",
+  "production_branch": "main",
+  "allow_self_update": false,
+  "composer_audit": {
+    "advisories": [
+      {
+        "package": "symfony/http-foundation",
+        "current_version": "6.3.0",
+        "target_version": "6.3.4",
+        "advisory_id": "GHSA-aaaa-bbbb-cccc",
+        "severity": "critical",
+        "packagist": {
+          "package": "symfony/http-foundation",
+          "url": "https://repo.packagist.org/p/symfony/http-foundation.json",
+          "changelog": "https://symfony.com/releases/6.3",
+          "source": {
+            "url": "https://github.com/symfony/http-foundation",
+            "type": "git"
+          }
+        }
+      }
+    ]
+  }
+}

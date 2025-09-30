@@ -3,6 +3,7 @@
   "title": "Composer Sentinel Policy",
   "type": "object",
   "additionalProperties": false,
+  "required": ["runtime", "production"],
   "properties": {
     "mode": {
       "type": "object",
@@ -18,6 +19,28 @@
       },
       "required": ["strategy", "max_bump"],
       "default": {}
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "php": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "type": "string",
+              "pattern": "^\\d+\\.\\d+(?:\\.\\d+)?$"
+            },
+            "extensions": {
+              "type": "array",
+              "items": {"type": "string"}
+            }
+          },
+          "required": ["version"]
+        }
+      },
+      "required": ["php"]
     },
     "filters": {
       "type": "object",
@@ -37,14 +60,42 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "branch_prefix": {"type": "string"}
+        "branch_prefix": {"type": "string"},
+        "base": {"type": "string"}
+      }
+    },
+    "production": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branch": {"type": "string"},
+        "workflow_sync": {"type": "boolean"}
+      },
+      "required": ["branch"]
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "username": {"type": "string"},
+            "email": {"type": "string"},
+            "token_secret": {"type": "string"}
+          },
+          "required": ["username", "email"]
+        }
       }
     },
     "merge_policy": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "allow_auto_merge": {"type": "boolean"}
+        "allow_auto_merge": {"type": "boolean"},
+        "force": {"type": "boolean"},
+        "merge_method": {"type": "string"}
       }
     },
     "self_update": {
