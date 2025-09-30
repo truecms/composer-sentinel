@@ -202,6 +202,13 @@ def install_php_runtime(version: str) -> bool:
         f"php{version_label}-intl",
     ]
     try:
+        # Skip installation gracefully if apt-get is unavailable (non-Debian hosts)
+        if not shutil.which("apt-get"):
+            print(
+                "::notice::Skipping PHP runtime installation: 'apt-get' not available",
+                file=sys.stderr,
+            )
+            return False
         subprocess.run(["apt-get", "update"], check=True, capture_output=True, text=True)
         subprocess.run(
             ["apt-get", "install", "-y", "--no-install-recommends", *packages],
@@ -226,10 +233,10 @@ def install_php_runtime(version: str) -> bool:
                 text=True,
             )
         return True
-    except subprocess.CalledProcessError as exc:
+    except Exception as exc:  # catch CalledProcessError and FileNotFoundError
         print(
             "::warning::"
-            + f"Failed to install PHP runtime {version_label}: {exc.stderr.strip() if exc.stderr else exc}",
+            + f"Failed to install PHP runtime {version_label}: {getattr(exc, 'stderr', '') or exc}",
             file=sys.stderr,
         )
     return False
