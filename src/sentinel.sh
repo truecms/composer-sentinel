@@ -80,6 +80,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -302,43 +303,45 @@ if isinstance(runtime_payload, dict):
 
 if not requested_runtime and isinstance(policy_path_value, str) and policy_path_value.strip():
     requested_runtime = extract_runtime_from_policy(Path(policy_path_value.strip()))
+skip_install = str(os.environ.get("SENTINEL_SKIP_RUNTIME_INSTALL", "")).lower() in {"1", "true", "yes"}
 
 php_alternatives = list_php_alternatives()
 if requested_runtime:
     runtime_info["requested"] = requested_runtime
-    desired_php = select_php_binary(requested_runtime, php_alternatives)
-    if not desired_php:
-        if install_php_runtime(requested_runtime):
-            php_alternatives = list_php_alternatives()
-            desired_php = select_php_binary(requested_runtime, php_alternatives)
-    if desired_php:
-        try:
-            subprocess.run(
-                ["update-alternatives", "--set", "php", desired_php],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            runtime_info["binary"] = desired_php
+    if not skip_install:
+        desired_php = select_php_binary(requested_runtime, php_alternatives)
+        if not desired_php:
+            if install_php_runtime(requested_runtime):
+                php_alternatives = list_php_alternatives()
+                desired_php = select_php_binary(requested_runtime, php_alternatives)
+        if desired_php:
             try:
-                version_proc = subprocess.run(
-                    ["php", "--version"],
+                subprocess.run(
+                    ["update-alternatives", "--set", "php", desired_php],
+                    check=True,
                     capture_output=True,
                     text=True,
-                    check=True,
                 )
-                first_line = (version_proc.stdout or "").strip().splitlines()[0]
-                match = re.search(r"PHP\s+(\d+\.\d+(?:\.\d+)?)", first_line)
-                runtime_info["php"] = match.group(1) if match else first_line
-            except subprocess.CalledProcessError:
-                runtime_info.setdefault("php", requested_runtime)
-        except subprocess.CalledProcessError as exc:
-            print(
-                f"::warning::Failed to switch PHP runtime to {desired_php}: {exc.stderr or exc}",
-                file=sys.stderr,
-            )
-    else:
-        runtime_info.setdefault("php", requested_runtime)
+                runtime_info["binary"] = desired_php
+                try:
+                    version_proc = subprocess.run(
+                        ["php", "--version"],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                    first_line = (version_proc.stdout or "").strip().splitlines()[0]
+                    match = re.search(r"PHP\s+(\d+\.\d+(?:\.\d+)?)", first_line)
+                    runtime_info["php"] = match.group(1) if match else first_line
+                except subprocess.CalledProcessError:
+                    runtime_info.setdefault("php", requested_runtime)
+            except subprocess.CalledProcessError as exc:
+                print(
+                    f"::warning::Failed to switch PHP runtime to {desired_php}: {exc.stderr or exc}",
+                    file=sys.stderr,
+                )
+        else:
+            runtime_info.setdefault("php", requested_runtime)
 
 suffix = repo.split("/")[-1]
 
