@@ -1,0 +1,21 @@
+name: "Composer Sentinel Sync"
+description: "Fast-forward durable PR base from production branch."
+author: "truecms"
+inputs:
+  policy-path:
+    description: "Path to the composer-sentinel policy file."
+    required: false
+    default: ".github/composer-sentinel.yml"
+  production-branch:
+    description: "Override production branch for sync (optional)."
+    required: false
+    default: ""
+branding:
+  icon: "arrow-up"
+  color: "blue"
+runs:
+  using: "docker"
+  image: "../../Dockerfile"
+  args:
+    - "sync"
+
