@@ -1551,9 +1551,155 @@ output_path.write_text(json.dumps(payload), encoding="utf-8")
 PY
 }
 
+create_sync_request() {
+  local output="$1"
+  python3 - "$output" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+DEFAULT_PRODUCTION_BRANCH = "main"
+DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
+
+
+def minimal_yaml_load(text: str) -> Dict[str, Any]:
+    root: Dict[str, Any] = {}
+    stack = [(0, root)]
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        key, sep, value = stripped.partition(":")
+        if not sep:
+            continue
+        value = value.lstrip()
+        while stack and indent < stack[-1][0]:
+            stack.pop()
+        current = stack[-1][1]
+        if not value:
+            nested: Dict[str, Any] = {}
+            current[key] = nested
+            stack.append((indent + 2, nested))
+            continue
+        if (value.startswith('"') and value.endswith('"')) or (
+            value.startswith("'") and value.endswith("'")):
+            parsed: Any = value[1:-1]
+        else:
+            lowered = value.lower()
+            if lowered in {"true", "false"}:
+                parsed = lowered == "true"
+            else:
+                parsed = value
+        current[key] = parsed
+    return root
+
+
+def load_policy(path: Path) -> Dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        import yaml  # type: ignore
+
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return loaded
+        return {}
+    except ModuleNotFoundError:
+        return minimal_yaml_load(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def extract_pr_base(data: Dict[str, Any]) -> Optional[str]:
+    pr_section = data.get("pr") if isinstance(data, dict) else None
+    if isinstance(pr_section, dict):
+        base = pr_section.get("base")
+        if isinstance(base, str) and base.strip():
+            return base.strip()
+    return None
+
+
+def extract_production_branch(data: Dict[str, Any]) -> Optional[str]:
+    production_section = data.get("production") if isinstance(data, dict) else None
+    if isinstance(production_section, dict):
+        branch = production_section.get("branch")
+        if isinstance(branch, str) and branch.strip():
+            return branch.strip()
+    return None
+
+
+repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
+run_id = os.environ.get("GITHUB_RUN_ID", "0")
+
+policy_input = (
+    os.environ.get("INPUT_POLICY_PATH")
+    or os.environ.get("INPUT_POLICY-PATH")
+    or ".github/composer-sentinel.yml"
+)
+workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+policy_path = (workspace / policy_input).resolve()
+policy_data = load_policy(policy_path)
+
+input_branch_override = (
+    os.environ.get("INPUT_PRODUCTION_BRANCH")
+    or os.environ.get("INPUT_PRODUCTION-BRANCH")
+    or ""
+).strip()
+policy_pr_base = extract_pr_base(policy_data)
+policy_production_branch = extract_production_branch(policy_data)
+
+if input_branch_override and (
+    not policy_production_branch
+    or input_branch_override.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
+):
+    production_branch = input_branch_override
+elif policy_production_branch:
+    production_branch = policy_production_branch
+else:
+    production_branch = DEFAULT_PRODUCTION_BRANCH
+
+pr_base = policy_pr_base or production_branch
+
+git_actor_username: Optional[str] = None
+git_actor_token_secret: Optional[str] = None
+if isinstance(policy_data, dict):
+    git_block = policy_data.get("git")
+    if isinstance(git_block, dict):
+        actor_block = git_block.get("actor")
+        if isinstance(actor_block, dict):
+            username_val = actor_block.get("username")
+            token_secret_val = actor_block.get("token_secret")
+            if isinstance(username_val, str) and username_val.strip():
+                git_actor_username = username_val.strip()
+            if isinstance(token_secret_val, str) and token_secret_val.strip():
+                git_actor_token_secret = token_secret_val.strip()
+
+if git_actor_username and not git_actor_token_secret:
+    git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
+
+payload: Dict[str, Any] = {
+    "repo": repo,
+    "run_id": run_id,
+    "policy_path": str(policy_path),
+    "production_branch": production_branch,
+    "pr_base": pr_base,
+    "git_actor": {
+        "username": git_actor_username,
+        "token_secret": git_actor_token_secret or DEFAULT_ACTOR_TOKEN_SECRET,
+    },
+}
+
+output_path = Path(os.environ.get("SYNC_REQUEST_PATH"))
+output_path.write_text(json.dumps(payload), encoding="utf-8")
+PY
+}
+
 main() {
   if [[ $# -lt 1 ]]; then
-    echo "::error::Missing command. Expected 'sentinel' or 'automerge'." >&2
+    echo "::error::Missing command. Expected 'sentinel', 'automerge', or 'sync'." >&2
     exit 64
   fi
 
@@ -1581,8 +1727,18 @@ main() {
       "$(resolve_script "docker_auth")" login || true
       exec "$(resolve_script "automerge")" "$@"
       ;;
+    sync)
+      if ! has_flag "--request" "$@"; then
+        local req="/tmp/sync-request.json"
+        export SYNC_REQUEST_PATH="${req}"
+        create_sync_request "${req}"
+        set -- --request "${req}" "$@"
+      fi
+      "$(resolve_script "docker_auth")" login || true
+      exec "$(resolve_script "sync")" "$@"
+      ;;
     *)
-      echo "::error::Unknown command '${command}'. Supported commands: sentinel, automerge." >&2
+      echo "::error::Unknown command '${command}'. Supported commands: sentinel, automerge, sync." >&2
       exit 64
       ;;
   esac
