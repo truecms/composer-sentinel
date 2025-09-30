@@ -4,8 +4,7 @@ set -euo pipefail
 log() {
   local level="$1"
   local message="$2"
-  printf '::%s::%s
-' "$level" "$message"
+  printf '::%s::%s\n' "$level" "$message" >&2
 }
 
 perform_login() {
