@@ -230,7 +230,16 @@ def push_branch(workspace: Path, repo: str, branch: str, token: str) -> None:
     ], cwd=workspace, check=True)
 
 
-def ensure_pr(client: GitHubClient, repo: str, owner: str, branch: str, base: str) -> Dict:
+def ensure_pr(
+    client: GitHubClient,
+    repo: str,
+    owner: str,
+    branch: str,
+    base: str,
+    *,
+    title: Optional[str] = None,
+    body: Optional[str] = None,
+) -> Dict:
     head_ref = f"{owner}:{branch}"
     response = client.request(
         "GET",
@@ -240,14 +249,15 @@ def ensure_pr(client: GitHubClient, repo: str, owner: str, branch: str, base: st
     pulls = response.data or []
     if pulls:
         return pulls[0]
+    # Create a new PR with provided title/body (fallback to generic values)
     return client.request(
         "POST",
         f"/repos/{repo}/pulls",
         data={
-            "title": "chore: composer security updates",
+            "title": (title or "chore: composer security updates"),
             "head": branch,
             "base": base,
-            "body": "Automated Composer Sentinel security updates.",
+            "body": (body or "Automated Composer Sentinel security updates."),
         },
     ).data or {}
 
@@ -1147,7 +1157,24 @@ def perform_run() -> Outcome:
                     token=preferred_push_token,
                     api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
                 )
-                pr = ensure_pr(client, repo, owner, branch_name, durable_base_branch)
+                # Compute expected durable PR title from resolved advisories
+                title_entries = [
+                    f"{item.get('package')} -> {item.get('target_version')}"
+                    for item in resolved
+                    if item.get('package') and item.get('target_version')
+                ]
+                expected_title = (
+                    ("sec: " + ", ".join(title_entries)) if title_entries else "sec: security posture"
+                )
+                pr = ensure_pr(
+                    client,
+                    repo,
+                    owner,
+                    branch_name,
+                    durable_base_branch,
+                    title=expected_title,
+                    body=None,
+                )
                 pr_number = pr.get("number") if pr else None
                 pr_url = pr.get("html_url") if pr else None
                 for obsolete_branch in branches_to_delete:

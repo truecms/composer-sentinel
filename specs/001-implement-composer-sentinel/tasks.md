@@ -71,6 +71,13 @@
 - [X] **T054 [P]** Add contract/integration coverage validating behaviour when `production.branch` differs from `pr.base`, including enforcement that Sentinel refuses to proceed if the sync workflow flag is true but the workflow file is absent.
 - [X] **T055** Provide a templated GitHub Actions workflow `.github/workflows/sentinel-sync.yml` that fast-forwards `pr.base` from `production.branch`, wire it into repository templates, and document scheduling/setup guidance.
 
+### PR Title/Body Wiring Addenda
+- [X] **T056** Wire `src/sentinel.sh` to invoke `src/render_pr.py update-pr` after each run, appending Dependency Updates (From → To) and other sections to the durable PR body using the generated run payload.
+
+- [X] **T057** Normalize durable PR titles in `src/render_pr.py update-pr`: compute from dependency updates (`build_sec_title`) and set via the Issues API when the current title is empty, generic, or missing the `sec:` prefix; otherwise warn without overwrite.
+
+- [X] **T058** Replace the fallback PR creation title in `entrypoint.sh`’s `ensure_pr()` with the computed `sec:` title when available; retain generic only as a last resort.
+
 ## Dependencies
 - Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).
 - T012 → T013 → T014 share `src/sentinel.sh` and must execute sequentially.
