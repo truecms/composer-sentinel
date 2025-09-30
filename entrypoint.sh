@@ -4,6 +4,15 @@ set -euo pipefail
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 HOST_SRC_DIR="${SCRIPT_DIR}/src"
 CONTAINER_SRC_DIR="/workspace/src"
+if [[ -d "${CONTAINER_SRC_DIR}" ]]; then
+  export COMPOSER_SENTINEL_ROOT="$( cd "${CONTAINER_SRC_DIR}/.." && pwd )"
+else
+  export COMPOSER_SENTINEL_ROOT="${SCRIPT_DIR}"
+fi
+
+if [[ -n "${GITHUB_WORKSPACE:-}" ]]; then
+  git config --global --add safe.directory "${GITHUB_WORKSPACE}" >/dev/null 2>&1 || true
+fi
 
 resolve_script() {
   local name="$1"
@@ -24,6 +33,1497 @@ resolve_script() {
   exit 70
 }
 
+has_flag() {
+  local flag="$1"
+  shift || true
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "${flag}" ]]; then
+      return 0
+    fi
+    shift
+  done
+  return 1
+}
+
+create_sentinel_request() {
+  local output="$1"
+  python3 - "$output" <<'PY'
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
+SRC_DIR = ROOT_DIR / "src"
+sys.path.insert(0, str(SRC_DIR))
+
+DEFAULT_PRODUCTION_BRANCH = "main"
+DEFAULT_BRANCH_PREFIX = "deps/"
+DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
+
+from render_pr import GitHubClient, GitHubError  # type: ignore
+
+
+def _minimal_yaml_load(text: str) -> Dict[str, Any]:
+    root: Dict[str, Any] = {}
+    stack: List[Tuple[int, Dict[str, Any]]] = [(0, root)]
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        key, sep, value = stripped.partition(":")
+        if not sep:
+            continue
+        value = value.lstrip()
+        while stack and indent < stack[-1][0]:
+            stack.pop()
+        current = stack[-1][1]
+        if not value:
+            nested: Dict[str, Any] = {}
+            current[key] = nested
+            stack.append((indent + 2, nested))
+            continue
+        if (value.startswith('"') and value.endswith('"')) or (
+            value.startswith("'") and value.endswith("'")
+        ):
+            parsed: Any = value[1:-1]
+        else:
+            lowered = value.lower()
+            if lowered in {"true", "false"}:
+                parsed = lowered == "true"
+            else:
+                parsed = value
+        current[key] = parsed
+    return root
+
+
+def notice(message: str) -> None:
+    print(f"::notice::{message}", file=sys.stderr, flush=True)
+
+
+def warning(message: str) -> None:
+    print(f"::warning::{message}", file=sys.stderr, flush=True)
+
+
+def run(cmd: List[str], *, cwd: Path, check: bool = False, capture_output: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=str(cwd), check=check, capture_output=capture_output, text=True)
+
+
+def load_lock_versions(lock_path: Path) -> Dict[str, str]:
+    versions: Dict[str, str] = {}
+    if not lock_path.exists():
+        warning("composer.lock not found; version mapping unavailable")
+        return versions
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+        for section in ("packages", "packages-dev"):
+            for pkg in data.get(section, []) or []:
+                name = pkg.get("name")
+                version = (pkg.get("version") or "").lstrip("v")
+                if name:
+                    versions[name] = version
+    except json.JSONDecodeError as exc:
+        warning(f"Failed to parse composer.lock: {exc}")
+    return versions
+
+
+def parse_audit(raw: str) -> Dict[str, Dict[str, str]]:
+    advisories: Dict[str, Dict[str, str]] = {}
+    if not raw:
+        return advisories
+    data = json.loads(raw)
+    for package, entries in (data.get("advisories") or {}).items():
+        if not entries:
+            continue
+        entry = entries[0]
+        advisories[package] = {
+            "advisory_id": entry.get("advisoryId") or entry.get("cve") or "unknown-advisory",
+            "severity": (entry.get("severity") or "unknown") or "unknown",
+            "title": entry.get("title") or entry.get("link") or "",
+            "recommended": entry.get("patchedVersions")
+            or entry.get("fixVersion")
+            or entry.get("resolvedIn")
+            or entry.get("affectedVersions")
+            or "",
+        }
+    return advisories
+
+
+@dataclass
+class Outcome:
+    resolved: List[Dict]
+    skipped: List[Dict]
+    unknown: List[Dict]
+    branch: str
+    pr_base: str
+    pr_number: Optional[int]
+    pr_url: Optional[str]
+    pr_status: str
+    sync_status: str
+    composer_version: Optional[str]
+    runtime: Dict[str, Any]
+    production_branch: str
+    production_workflow_sync: bool
+    git_actor: Optional[str]
+    git_actor_token_secret: Optional[str]
+    git_actor_token_present: bool
+    allow_auto_merge: bool
+    force_auto_merge: bool
+
+
+def ensure_branch(workspace: Path, branch_name: str, production_branch: str) -> str:
+    sync_status = "clean"
+    run(["git", "fetch", "origin", production_branch], cwd=workspace, check=True)
+    existing = run(["git", "ls-remote", "--heads", "origin", branch_name], cwd=workspace, capture_output=True)
+    if existing.stdout.strip():
+        run(["git", "fetch", "origin", branch_name], cwd=workspace, check=True)
+        run(["git", "checkout", "-B", branch_name, f"origin/{branch_name}"], cwd=workspace, check=True)
+        rebased = run(["git", "rebase", f"origin/{production_branch}"], cwd=workspace)
+        if rebased.returncode != 0:
+            warning("Rebase encountered conflicts; aborting rebase and marking conflict status")
+            run(["git", "rebase", "--abort"], cwd=workspace)
+            sync_status = "conflict"
+    else:
+        run(["git", "checkout", "-B", branch_name, f"origin/{production_branch}"], cwd=workspace, check=True)
+    return sync_status
+
+
+def configure_git_identity(workspace: Path) -> None:
+    run(
+        ["git", "config", "user.name", os.environ.get("SENTINEL_GIT_NAME", "Composer Sentinel")],
+        cwd=workspace,
+        check=True,
+    )
+    run(
+        ["git", "config", "user.email", os.environ.get("SENTINEL_GIT_EMAIL", "security-bot@truecms.invalid")],
+        cwd=workspace,
+        check=True,
+    )
+
+
+def push_branch(workspace: Path, repo: str, branch: str, token: str) -> None:
+    run(
+        [
+            "git",
+            "remote",
+            "set-url",
+            "origin",
+            f"https://x-access-token:{token}@github.com/{repo}.git",
+        ],
+        cwd=workspace,
+        check=True,
+    )
+    run([
+        "git",
+        "push",
+        "--force-with-lease",
+        "origin",
+        branch,
+    ], cwd=workspace, check=True)
+
+
+def ensure_pr(client: GitHubClient, repo: str, owner: str, branch: str, base: str) -> Dict:
+    head_ref = f"{owner}:{branch}"
+    response = client.request(
+        "GET",
+        f"/repos/{repo}/pulls",
+        params={"head": head_ref, "state": "open"},
+    )
+    pulls = response.data or []
+    if pulls:
+        return pulls[0]
+    return client.request(
+        "POST",
+        f"/repos/{repo}/pulls",
+        data={
+            "title": "chore: composer security updates",
+            "head": branch,
+            "base": base,
+            "body": "Automated Composer Sentinel security updates.",
+        },
+    ).data or {}
+
+
+def perform_run() -> Outcome:
+    workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+    repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
+    owner, repo_name = (repo.split("/", 1) + [""])[:2]
+
+    policy_input = (
+        os.environ.get("INPUT_POLICY_PATH")
+        or os.environ.get("INPUT_POLICY-PATH")
+        or ".github/composer-sentinel.yml"
+    )
+    policy_path = (workspace / policy_input).resolve()
+
+    policy_data: Dict[str, Any] = {}
+    if policy_path.exists():
+        try:
+            import yaml  # type: ignore
+
+            loaded = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                policy_data = loaded
+        except ModuleNotFoundError:
+            minimal = _minimal_yaml_load(policy_path.read_text(encoding="utf-8"))
+            if isinstance(minimal, dict):
+                policy_data = minimal
+        except Exception as exc:  # pragma: no cover
+            try:
+                proc = subprocess.run(
+                    ["yq", "-o=json", str(policy_path)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                if proc.stdout.strip():
+                    parsed = json.loads(proc.stdout)
+                    if isinstance(parsed, dict):
+                        policy_data = parsed
+            except Exception:
+                warning(f"Failed to parse policy file {policy_path}: {exc}")
+
+    def extract_pr_base(data: Dict[str, Any]) -> Optional[str]:
+        pr_section = data.get("pr") if isinstance(data, dict) else None
+        if isinstance(pr_section, dict):
+            base = pr_section.get("base")
+            if isinstance(base, str) and base.strip():
+                return base.strip()
+        return None
+
+    def extract_production_branch(data: Dict[str, Any]) -> Optional[str]:
+        production_section = data.get("production") if isinstance(data, dict) else None
+        if isinstance(production_section, dict):
+            branch = production_section.get("branch")
+            if isinstance(branch, str) and branch.strip():
+                return branch.strip()
+        return None
+
+    def extract_workflow_sync(data: Dict[str, Any]) -> bool:
+        production_section = data.get("production") if isinstance(data, dict) else None
+        if isinstance(production_section, dict):
+            flag = production_section.get("workflow_sync")
+            if isinstance(flag, bool):
+                return flag
+        return False
+
+    def extract_branch_prefix(data: Dict[str, Any]) -> Optional[str]:
+        pr_section = data.get("pr") if isinstance(data, dict) else None
+        if isinstance(pr_section, dict):
+            prefix = pr_section.get("branch_prefix")
+            if isinstance(prefix, str) and prefix.strip():
+                return prefix.strip()
+        return None
+
+    def extract_runtime_php_version(data: Dict[str, Any]) -> Optional[str]:
+        runtime_block = data.get("runtime") if isinstance(data, dict) else None
+        if not isinstance(runtime_block, dict):
+            return None
+        php_block = runtime_block.get("php")
+        if not isinstance(php_block, dict):
+            return None
+        version = php_block.get("version")
+        if isinstance(version, (str, int, float)):
+            candidate = str(version).strip()
+            return candidate or None
+        return None
+
+    primary_package_hint: Optional[str] = None
+    branches_to_delete: List[str] = []
+    runtime_php_version = extract_runtime_php_version(policy_data)
+    runtime_info: Dict[str, Any] = {}
+    if runtime_php_version:
+        runtime_info["requested"] = runtime_php_version
+
+    git_actor_username: Optional[str] = None
+    git_actor_email: Optional[str] = None
+    git_actor_token_secret: Optional[str] = None
+    git_actor_token_value: Optional[str] = None
+
+    git_block = policy_data.get("git") if isinstance(policy_data, dict) else None
+    if isinstance(git_block, dict):
+        actor_block = git_block.get("actor")
+        if isinstance(actor_block, dict):
+            username_val = actor_block.get("username")
+            email_val = actor_block.get("email")
+            token_secret_val = actor_block.get("token_secret")
+            if isinstance(username_val, str) and username_val.strip():
+                git_actor_username = username_val.strip()
+            if isinstance(email_val, str) and email_val.strip():
+                git_actor_email = email_val.strip()
+            if isinstance(token_secret_val, str) and token_secret_val.strip():
+                git_actor_token_secret = token_secret_val.strip()
+
+    if git_actor_username and git_actor_email and not git_actor_token_secret:
+        git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
+
+    if git_actor_username and not os.environ.get("SENTINEL_GIT_NAME"):
+        os.environ["SENTINEL_GIT_NAME"] = git_actor_username
+    if git_actor_email and not os.environ.get("SENTINEL_GIT_EMAIL"):
+        os.environ["SENTINEL_GIT_EMAIL"] = git_actor_email
+
+    if git_actor_token_secret:
+        git_actor_token_value = os.environ.get(git_actor_token_secret)
+        if git_actor_token_value:
+            message = "Using policy-configured git actor "
+            message += git_actor_username or "(username unspecified)"
+            message += f" with token secret '{git_actor_token_secret}'"
+            if git_actor_token_secret == DEFAULT_ACTOR_TOKEN_SECRET:
+                message += " (default)"
+            notice(message)
+        else:
+            warning(
+                f"Policy requests git actor token '{git_actor_token_secret}' but environment variable is unset"
+            )
+
+    policy_pr_base = extract_pr_base(policy_data)
+    if policy_pr_base:
+        notice(
+            f"Policy {policy_input} sets durable PR base branch '{policy_pr_base}'"
+        )
+
+    production_branch_policy = extract_production_branch(policy_data)
+    if production_branch_policy:
+        notice(f"Policy {policy_input} selects production branch '{production_branch_policy}'")
+
+    workflow_sync_policy = extract_workflow_sync(policy_data)
+    if workflow_sync_policy:
+        notice("Production workflow sync enforcement enabled by policy")
+
+    branch_prefix = extract_branch_prefix(policy_data) or DEFAULT_BRANCH_PREFIX
+    if branch_prefix:
+        notice(f"Using durable branch prefix '{branch_prefix}'")
+
+    policy_mode = policy_data.get("mode") if isinstance(policy_data, dict) else None
+    policy_max_bump = "patch"
+    if isinstance(policy_mode, dict):
+        candidate = str(policy_mode.get("max_bump", "patch")).lower()
+        if candidate in {"patch", "minor", "major"}:
+            policy_max_bump = candidate
+    notice(f"Policy max bump set to '{policy_max_bump}'")
+
+    merge_policy_block = policy_data.get("merge_policy") if isinstance(policy_data, dict) else None
+    allow_auto_merge_policy = False
+    force_auto_merge_policy = False
+    if isinstance(merge_policy_block, dict):
+        allow_val = merge_policy_block.get("allow_auto_merge")
+        if isinstance(allow_val, bool):
+            allow_auto_merge_policy = allow_val
+        force_val = merge_policy_block.get("force")
+        if isinstance(force_val, bool):
+            force_auto_merge_policy = force_val
+
+    if force_auto_merge_policy:
+        notice("Automerge force mode enabled by policy")
+    elif allow_auto_merge_policy:
+        notice("Automerge allowed by policy")
+    else:
+        notice("Automerge disabled by policy")
+
+    input_branch = (
+        os.environ.get("INPUT_PRODUCTION_BRANCH")
+        or os.environ.get("INPUT_PRODUCTION-BRANCH")
+        or ""
+    ).strip()
+    if (
+        input_branch
+        and input_branch.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
+    ):
+        notice(f"Action input production branch override '{input_branch}' detected")
+
+    if input_branch and (
+        input_branch.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
+        or not production_branch_policy
+        or production_branch_policy.lower() == DEFAULT_PRODUCTION_BRANCH.lower()
+    ):
+        production_branch = input_branch
+    elif production_branch_policy:
+        production_branch = production_branch_policy
+    else:
+        production_branch = DEFAULT_PRODUCTION_BRANCH
+
+    durable_base_branch = policy_pr_base or production_branch
+
+    if durable_base_branch != production_branch:
+        notice(
+            f"Durable PR base '{durable_base_branch}' differs from production branch '{production_branch}'"
+        )
+
+    if workflow_sync_policy and durable_base_branch != production_branch:
+        workflow_path = workspace / ".github" / "workflows" / "sentinel-sync.yml"
+        if not workflow_path.exists():
+            print(
+                "::error::Policy requires .github/workflows/sentinel-sync.yml when production.branch differs from pr.base",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise SystemExit(67)
+
+    def sanitize_branch_component(value: str) -> str:
+        return re.sub(r"[^A-Za-z0-9._-]", "_", value)
+
+    default_branch_component = sanitize_branch_component("composer-sentinel")
+    branch_name = f"{branch_prefix}{default_branch_component}"
+
+    legacy_branch_candidate: Optional[str] = None
+    if repo_name:
+        repo_component = sanitize_branch_component(repo_name)
+        candidate = f"{branch_prefix}{repo_component}"
+        if candidate != branch_name:
+            legacy_branch_candidate = candidate
+
+    notice(f"Using base branch '{production_branch}' for durable PR operations")
+
+    composer_json = workspace / "composer.json"
+    composer_lock = workspace / "composer.lock"
+
+    api_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
+    existing_pr_data: Optional[Dict[str, Any]] = None
+    if api_token:
+        head_ref = f"{owner}:{branch_name}"
+        client = GitHubClient(
+            token=api_token,
+            api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+        )
+        try:
+            response = client.request(
+                "GET",
+                f"/repos/{repo}/pulls",
+                params={"head": head_ref, "state": "open"},
+            )
+            pulls = response.data if isinstance(response.data, list) else []
+            if pulls:
+                existing_pr_data = pulls[0]
+                notice(
+                    f"Detected existing durable PR #{existing_pr_data.get('number')} ({head_ref}); skipping remediation run"
+                )
+        except GitHubError as exc:  # type: ignore[name-defined]
+            warning(f"Failed to query existing durable PRs: {exc}")
+
+    if existing_pr_data:
+        current_pr_number = existing_pr_data.get("number")
+        current_pr_url = existing_pr_data.get("html_url")
+        return Outcome(
+            resolved=[],
+            skipped=[],
+            unknown=[],
+            branch=branch_name,
+            pr_base=durable_base_branch,
+            pr_number=current_pr_number,
+            pr_url=current_pr_url,
+            pr_status="skipped-existing-pr",
+            sync_status="clean",
+            composer_version=None,
+            runtime=runtime_info,
+            production_branch=production_branch,
+            production_workflow_sync=workflow_sync_policy,
+            git_actor=git_actor_username,
+            git_actor_token_secret=git_actor_token_secret,
+            git_actor_token_present=bool(api_token),
+            allow_auto_merge=allow_auto_merge_policy,
+            force_auto_merge=force_auto_merge_policy,
+        )
+
+    php_requirement = runtime_php_version
+    php_requirement_source = "policy" if runtime_php_version else None
+    composer_requirements: Dict[str, Any] = {}
+    if composer_json.exists():
+        try:
+            composer_data = json.loads(composer_json.read_text(encoding="utf-8"))
+            if isinstance(composer_data, dict):
+                config = composer_data.get("config") or {}
+                if isinstance(config, dict):
+                    platform = config.get("platform") or {}
+                    if isinstance(platform, dict):
+                        candidate = platform.get("php")
+                        if candidate and not php_requirement:
+                            php_requirement = candidate
+                            php_requirement_source = "composer-config"
+                require_section = composer_data.get("require") or {}
+                if isinstance(require_section, dict):
+                    composer_requirements = require_section
+        except json.JSONDecodeError as exc:
+            warning(f"Failed to parse composer.json: {exc}")
+
+    if not php_requirement and composer_lock.exists():
+        try:
+            lock_data = json.loads(composer_lock.read_text(encoding="utf-8"))
+            platform = lock_data.get("platform") or {}
+            if isinstance(platform, dict):
+                candidate = platform.get("php")
+                if candidate:
+                    php_requirement = candidate
+                    php_requirement_source = "composer-lock"
+        except json.JSONDecodeError:
+            pass
+
+    if php_requirement and "requested" not in runtime_info:
+        runtime_info["requested"] = str(php_requirement)
+    if php_requirement_source:
+        runtime_info["source"] = php_requirement_source
+
+    def list_php_alternatives() -> List[str]:
+        try:
+            proc = subprocess.run(
+                ["update-alternatives", "--list", "php"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            return []
+
+    php_alternatives = list_php_alternatives()
+
+    def install_php_runtime(requirement: Optional[str]) -> bool:
+        if not requirement:
+            return False
+        match = re.search(r"(\d+)\.(\d+)", str(requirement))
+        if not match:
+            return False
+        major, minor = match.groups()
+        version_label = f"{major}.{minor}"
+        packages = [
+            f"php{version_label}-cli",
+            f"php{version_label}-zip",
+            f"php{version_label}-xml",
+            f"php{version_label}-curl",
+            f"php{version_label}-gd",
+            f"php{version_label}-mbstring",
+            f"php{version_label}-intl",
+        ]
+        notice(f"Attempting to install PHP {version_label} runtime")
+        try:
+            subprocess.run(
+                ["apt-get", "update"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                ["apt-get", "install", "-y", "--no-install-recommends", *packages],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            priority = int(major) * 10 + int(minor)
+            alternative_path = f"/usr/bin/php{version_label}"
+            if Path(alternative_path).exists():
+                subprocess.run(
+                    [
+                        "update-alternatives",
+                        "--install",
+                        "/usr/bin/php",
+                        "php",
+                        alternative_path,
+                        str(priority),
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            return True
+        except subprocess.CalledProcessError as exc:
+            warning(
+                "Failed to install requested PHP runtime "
+                + f"{version_label}: {exc.stderr.strip() if exc.stderr else exc}"
+            )
+        return False
+
+    def select_php_binary(requirement: Optional[str]) -> Optional[str]:
+        nonlocal php_alternatives
+        if requirement:
+            match = re.search(r"\d+\.\d+(?:\.\d+)?", requirement)
+            if match:
+                version = match.group(0)
+                parts = version.split(".")
+                major = parts[0]
+                minor = parts[1] if len(parts) > 1 else "0"
+                patch = parts[2] if len(parts) > 2 else None
+                candidates = []
+                if patch:
+                    candidates.append(f"/usr/bin/php{major}.{minor}.{patch}")
+                candidates.extend([
+                    f"/usr/bin/php{major}.{minor}",
+                    f"/usr/bin/php{major}{minor}",
+                ])
+                for candidate in candidates:
+                    if candidate and (candidate in php_alternatives or Path(candidate).exists()):
+                        return candidate
+                for alternative in php_alternatives:
+                    candidate = alternative.lower()
+                    if f"php{major}.{minor}" in candidate or f"php{major}{minor}" in candidate:
+                        return alternative
+                    if f"{major}.{minor}" in candidate:
+                        return alternative
+        return php_alternatives[0] if php_alternatives else None
+
+    desired_php = select_php_binary(php_requirement)
+    skip_runtime_install = (os.environ.get("SENTINEL_SKIP_RUNTIME_INSTALL") or "").lower()
+    skip_install = skip_runtime_install in {"1", "true", "yes"}
+    if skip_install:
+        notice("Skipping PHP runtime installation per SENTINEL_SKIP_RUNTIME_INSTALL")
+    if not desired_php and php_requirement and not skip_install:
+        if install_php_runtime(php_requirement):
+            php_alternatives = list_php_alternatives()
+            desired_php = select_php_binary(php_requirement)
+    if desired_php:
+        try:
+            subprocess.run(
+                ["update-alternatives", "--set", "php", desired_php],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            notice(f"Switched PHP runtime to {desired_php} for Composer operations")
+            runtime_info["binary"] = desired_php
+            try:
+                version_proc = subprocess.run(
+                    ["php", "--version"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                first_line = (version_proc.stdout or "").strip().splitlines()[0]
+                match = re.search(r"PHP\s+(\d+\.\d+(?:\.\d+)?)", first_line)
+                if match:
+                    runtime_info["php"] = match.group(1)
+                else:
+                    runtime_info["php"] = first_line
+            except subprocess.CalledProcessError as exc:
+                warning(
+                    f"Failed to determine active PHP version: {exc.stderr.strip() if exc.stderr else exc}"
+                )
+        except subprocess.CalledProcessError as exc:
+            warning(f"Failed to switch PHP binary to {desired_php}: {exc.stderr or exc}")
+    else:
+        if php_requirement:
+            warning(f"Could not resolve PHP interpreter for requirement '{php_requirement}'")
+
+    if "php" not in runtime_info and php_requirement:
+        version_match = re.search(r"\d+\.\d+(?:\.\d+)?", str(php_requirement))
+        runtime_info["php"] = version_match.group(0) if version_match else str(php_requirement)
+
+    if legacy_branch_candidate and (workspace / ".git").exists():
+        legacy_remote = run(
+            ["git", "ls-remote", "--heads", "origin", legacy_branch_candidate],
+            cwd=workspace,
+            capture_output=True,
+        )
+        if legacy_remote.stdout.strip():
+            notice(
+                f"Found legacy durable branch '{legacy_branch_candidate}'; marking for retirement"
+            )
+            branches_to_delete.append(legacy_branch_candidate)
+
+    if not (workspace / ".git").exists():
+        warning("Workspace is not a git repository; skipping durable branch operations")
+        sync_status = "detached"
+    else:
+        sync_status = ensure_branch(workspace, branch_name, production_branch)
+
+    if composer_json.exists():
+        notice(f"composer.json located at {composer_json}")
+    else:
+        warning("composer.json not found; skipping remediation")
+
+    versions_before = load_lock_versions(composer_lock)
+
+    composer_path = shutil.which("composer")
+    if not composer_path:
+        warning("Composer executable not available; audit skipped")
+        composer_version = None
+    else:
+        composer_version = run(["composer", "--version"], cwd=workspace, capture_output=True).stdout.strip()
+        notice(composer_version)
+
+    def collect_audit_results() -> Dict[str, Dict[str, str]]:
+        advisories: Dict[str, Dict[str, str]] = {}
+        if not composer_path or not composer_json.exists():
+            return advisories
+
+        def run_audit(extra_args: List[str]) -> Tuple[Dict[str, Dict[str, str]], subprocess.CompletedProcess]:
+            proc = run(
+                [
+                    "composer",
+                    "audit",
+                    "--format=json",
+                    "--no-interaction",
+                    *extra_args,
+                ],
+                cwd=workspace,
+                capture_output=True,
+            )
+            output = proc.stdout.strip()
+            parsed: Dict[str, Dict[str, str]] = {}
+            if proc.returncode not in (0, 1):
+                warning(
+                    f"composer audit{' ' + ' '.join(extra_args) if extra_args else ''} exited with {proc.returncode}: {proc.stderr.strip()}"
+                )
+            if output:
+                try:
+                    parsed = parse_audit(output)
+                except json.JSONDecodeError as exc:
+                    warning(
+                        "Failed to parse composer audit output"
+                        + (f" ({' '.join(extra_args)})" if extra_args else "")
+                        + f": {exc}"
+                    )
+            return parsed, proc
+
+        results, primary_proc = run_audit([])
+        advisories.update(results)
+
+        vendor_installed = (workspace / "vendor" / "composer" / "installed.json").exists()
+        primary_stderr = (primary_proc.stderr or "").strip()
+
+        needs_locked = (
+            not advisories
+            or "No packages" in primary_stderr
+            or not vendor_installed
+        )
+
+        if needs_locked:
+            if "No packages" in primary_stderr or not vendor_installed:
+                notice(
+                    "composer audit reported no installed packages; retrying with --locked"
+                )
+            else:
+                notice(
+                    "composer audit returned no advisories; cross-checking with --locked"
+                )
+            locked_results, locked_proc = run_audit(["--locked"])
+            if locked_results:
+                advisories.update(locked_results)
+            else:
+                locked_stderr = (locked_proc.stderr or "").strip()
+                if "No packages" in locked_stderr:
+                    warning(
+                        "composer audit --locked also reported no packages; ensure composer.lock and vendors are present"
+                    )
+
+        return advisories
+
+    def parse_semver(version: str) -> Optional[Tuple[int, int, int]]:
+        match = re.match(r"^(\d+)\.(\d+)\.(\d+)$", version)
+        if not match:
+            return None
+        major, minor, patch = match.groups()
+        return int(major), int(minor), int(patch)
+
+    def fetch_available_versions(package: str) -> List[str]:
+        proc = run(
+            [
+                "composer",
+                "show",
+                package,
+                "--all",
+                "--format=json",
+            ],
+            cwd=workspace,
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            warning(
+                f"composer show {package} failed (exit {proc.returncode}): {proc.stderr.strip()[:240]}"
+            )
+            return []
+        try:
+            data = json.loads(proc.stdout)
+            versions = data.get("versions") or []
+            return [v for v in versions if isinstance(v, str)]
+        except json.JSONDecodeError as exc:
+            warning(f"Failed to parse composer show output for {package}: {exc}")
+            return []
+
+    def select_target_version(
+        current_version: str, available_versions: List[str], max_bump: str
+    ) -> Optional[str]:
+        current_semver = parse_semver(current_version)
+        if not current_semver:
+            return None
+        choices: List[Tuple[Tuple[int, int, int], str]] = []
+        for candidate in available_versions:
+            parsed = parse_semver(candidate)
+            if not parsed:
+                continue
+            if parsed <= current_semver:
+                continue
+            if max_bump == "patch" and (
+                parsed[0] != current_semver[0]
+                or parsed[1] != current_semver[1]
+            ):
+                continue
+            if max_bump == "minor" and parsed[0] != current_semver[0]:
+                continue
+            choices.append((parsed, candidate))
+        if not choices:
+            return None
+        choices.sort()
+        return choices[-1][1]
+
+    def attempt_require_adjustment(
+        package: str,
+        advisory: Dict[str, str],
+        current_version: Optional[str],
+    ) -> Optional[str]:
+        if not current_version:
+            warning(
+                f"Cannot adjust requirement for {package}: current version unknown"
+            )
+            return None
+        existing_constraint = str(composer_requirements.get(package, ""))
+        available_versions = fetch_available_versions(package)
+        target_version = select_target_version(
+            current_version, available_versions, policy_max_bump
+        )
+        if not target_version:
+            warning(
+                f"No permissible upgrade found for {package} within max bump '{policy_max_bump}'"
+            )
+            skipped.append(
+                {
+                    "package": package,
+                    "advisory_id": advisory["advisory_id"],
+                    "reason": "pinned-version",
+                    "justification": f"Constraint '{existing_constraint}' prevents upgrade within {policy_max_bump} bump",
+                }
+            )
+            return None
+        notice(
+            f"Running composer require {package}:{target_version} (previous constraint '{existing_constraint}')"
+        )
+        require_proc = run(
+            [
+                "composer",
+                "require",
+                f"{package}:{target_version}",
+                "--update-with-all-dependencies",
+                "--no-interaction",
+                "--no-progress",
+                "--no-scripts",
+                "--no-plugins",
+            ],
+            cwd=workspace,
+            capture_output=True,
+        )
+        if require_proc.returncode != 0:
+            warning(
+                f"composer require for {package} failed (exit {require_proc.returncode}): {require_proc.stderr.strip()[:240]}"
+            )
+            skipped.append(
+                {
+                    "package": package,
+                    "advisory_id": advisory["advisory_id"],
+                    "reason": "require-failed",
+                    "justification": (require_proc.stderr or require_proc.stdout).strip()[:240],
+                }
+            )
+            return None
+        notice(
+            f"composer require for {package} succeeded with target version {target_version}"
+        )
+        return target_version
+
+    vulnerabilities = collect_audit_results()
+
+    if vulnerabilities:
+        for package, advisory in vulnerabilities.items():
+            notice(
+                f"Detected advisory {advisory['advisory_id']} for {package} (severity {advisory.get('severity', 'unknown')})"
+            )
+        primary_package_hint = sorted(vulnerabilities.keys())[0]
+    else:
+        notice("No composer advisories detected; nothing to remediate")
+
+    resolved: List[Dict] = []
+    skipped: List[Dict] = []
+    initial_vulnerabilities = dict(vulnerabilities)
+
+    if vulnerabilities and composer_path:
+        packages = sorted(vulnerabilities.keys())
+        notice("Attempting composer update for " + ", ".join(packages))
+        update_proc = run(
+            [
+                "composer",
+                "update",
+                "--with-all-dependencies",
+                "--no-interaction",
+                "--no-progress",
+                "--no-scripts",
+                "--no-plugins",
+                *packages,
+            ],
+            cwd=workspace,
+            capture_output=True,
+        )
+        if update_proc.returncode != 0:
+            warning(
+                f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()[:240]}"
+            )
+            for package, entry in vulnerabilities.items():
+                skipped.append(
+                    {
+                        "package": package,
+                        "advisory_id": entry["advisory_id"],
+                        "reason": "update-failed",
+                        "justification": update_proc.stderr.strip()[:240],
+                    }
+                )
+        else:
+            if update_proc.stdout:
+                notice(
+                    "composer update output: "
+                    + update_proc.stdout.strip().splitlines()[0][:240]
+                )
+            notice("composer update completed successfully")
+    elif not vulnerabilities:
+        notice("Skipping composer update because no advisories were detected")
+
+    versions_after = load_lock_versions(composer_lock)
+    if vulnerabilities:
+        unchanged = [
+            pkg
+            for pkg in vulnerabilities
+            if versions_after.get(pkg) == versions_before.get(pkg)
+        ]
+        if unchanged:
+            notice(
+                "Packages with unchanged versions after update attempt: "
+                + ", ".join(sorted(unchanged))
+            )
+
+    remaining = collect_audit_results()
+
+    if vulnerabilities:
+        unresolved_packages = {
+            package: vulnerabilities[package]
+            for package in vulnerabilities
+            if package in remaining
+            and not any(item.get("package") == package for item in skipped)
+        }
+        if unresolved_packages:
+            notice(
+                "Initial update left unresolved advisories: "
+                + ", ".join(sorted(unresolved_packages.keys()))
+            )
+            for package, advisory in unresolved_packages.items():
+                current_version = versions_after.get(package) or versions_before.get(package)
+                updated = attempt_require_adjustment(
+                    package, advisory, current_version
+                )
+                if updated:
+                    notice(
+                        f"Adjusted requirement for {package}; new target version {updated}"
+                    )
+            versions_after = load_lock_versions(composer_lock)
+            remaining = collect_audit_results()
+
+    if remaining:
+        warning(
+            "Composer audit still reports advisories for: "
+            + ", ".join(sorted(remaining.keys()))
+        )
+    else:
+        notice("Composer audit reports no remaining advisories after remediation")
+
+    for package, entry in initial_vulnerabilities.items():
+        if any(item.get("package") == package for item in skipped):
+            continue
+        if package not in remaining:
+            initial_version = versions_before.get(package, "")
+            updated_version = versions_after.get(package, "")
+            resolved.append(
+                {
+                    "package": package,
+                    "current_version": initial_version,
+                    "target_version": updated_version,
+                    "advisory_id": entry["advisory_id"],
+                    "severity": entry["severity"],
+                    "notes": entry["title"],
+                }
+            )
+
+    if resolved:
+        notice(
+            "Resolved advisories: "
+            + ", ".join(
+                f"{item['package']} -> {item['target_version']}" for item in resolved
+            )
+        )
+    else:
+        notice("No advisories resolved in this run")
+
+    if skipped:
+        warning(
+            "Skipped advisories: "
+            + ", ".join(
+                f"{item['package']} ({item['reason']})" for item in skipped
+            )
+        )
+
+    unknown: List[Dict] = []
+    for package, entry in remaining.items():
+        unknown.append(
+            {
+                "package": package,
+                "advisory_id": entry["advisory_id"],
+                "recommended_fix": entry.get("recommended") or "manual",
+                "notes": entry.get("title") or "Needs review",
+            }
+        )
+
+    pr_number = None
+    pr_url = None
+    pr_status = "unchanged"
+
+    if resolved:
+        target_package = resolved[0].get("package") or primary_package_hint or repo_name or "dependency"
+        target_version = resolved[0].get("target_version") or versions_after.get(target_package, "")
+        component = sanitize_branch_component(target_package.replace("/", "_"))
+        if target_version:
+            component += f"_{sanitize_branch_component(target_version)}"
+        if len(resolved) > 1:
+            component += f"_{len(resolved)}pkgs"
+        desired_branch_name = f"{branch_prefix}{component}"
+        if desired_branch_name != branch_name:
+            notice(
+                f"Renaming durable branch from {branch_name} to {desired_branch_name}"
+            )
+            old_branch_name = branch_name
+            run(
+                ["git", "branch", "-m", branch_name, desired_branch_name],
+                cwd=workspace,
+                check=True,
+            )
+            branches_to_delete.append(old_branch_name)
+            branch_name = desired_branch_name
+    elif primary_package_hint:
+        component = sanitize_branch_component(primary_package_hint.replace("/", "_"))
+        desired_branch_name = f"{branch_prefix}{component}"
+        if desired_branch_name != branch_name:
+            notice(
+                f"Renaming durable branch from {branch_name} to {desired_branch_name}"
+            )
+            old_branch_name = branch_name
+            run(
+                ["git", "branch", "-m", branch_name, desired_branch_name],
+                cwd=workspace,
+                check=True,
+            )
+            branches_to_delete.append(old_branch_name)
+            branch_name = desired_branch_name
+
+    preferred_push_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
+    if not preferred_push_token:
+        warning(
+            "No authentication token available for git pushes; durable PR may not be updated"
+        )
+
+    actor_token_available = bool(git_actor_token_value)
+
+    if resolved and sync_status not in {"conflict", "detached"}:
+        diff = run(["git", "status", "--porcelain"], cwd=workspace, capture_output=True)
+        status_output = diff.stdout.strip()
+        notice(
+            "git status --porcelain output: " + (status_output or "clean")
+        )
+        if status_output:
+            configure_git_identity(workspace)
+            run(["git", "add", "composer.json", "composer.lock"], cwd=workspace)
+            run(["git", "commit", "-m", "chore: apply composer security updates"], cwd=workspace, check=True)
+            if preferred_push_token:
+                push_branch(workspace, repo, branch_name, preferred_push_token)
+                client = GitHubClient(
+                    token=preferred_push_token,
+                    api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+                )
+                pr = ensure_pr(client, repo, owner, branch_name, durable_base_branch)
+                pr_number = pr.get("number") if pr else None
+                pr_url = pr.get("html_url") if pr else None
+                for obsolete_branch in branches_to_delete:
+                    if obsolete_branch != branch_name:
+                        run(
+                            ["git", "push", "origin", f":{obsolete_branch}"],
+                            cwd=workspace,
+                            capture_output=True,
+                            check=False,
+                        )
+                        notice(
+                            f"Requested remote deletion of obsolete branch {obsolete_branch}"
+                        )
+            else:
+                warning("Authentication token missing; unable to push durable branch")
+            pr_status = "updated"
+        else:
+            notice("No file changes detected; skipping commit and push")
+    elif branches_to_delete and (workspace / ".git").exists():
+        if preferred_push_token:
+            configure_git_identity(workspace)
+            run(
+                [
+                    "git",
+                    "remote",
+                    "set-url",
+                    "origin",
+                    f"https://x-access-token:{preferred_push_token}@github.com/{repo}.git",
+                ],
+                cwd=workspace,
+                check=True,
+            )
+            for obsolete_branch in branches_to_delete:
+                if obsolete_branch != branch_name:
+                    run(
+                        ["git", "push", "origin", f":{obsolete_branch}"],
+                        cwd=workspace,
+                        capture_output=True,
+                        check=False,
+                    )
+                    notice(
+                        f"Requested remote deletion of obsolete branch {obsolete_branch}"
+                    )
+        else:
+            warning(
+                "Authentication token missing; unable to retire legacy durable branch(es)"
+            )
+
+    return Outcome(
+        resolved=resolved,
+        skipped=skipped,
+        unknown=unknown,
+        branch=branch_name,
+        pr_base=durable_base_branch,
+        pr_number=pr_number,
+        pr_url=pr_url,
+        pr_status=pr_status,
+        sync_status=sync_status,
+        composer_version=composer_version,
+        runtime=runtime_info,
+        production_branch=production_branch,
+        production_workflow_sync=workflow_sync_policy,
+        git_actor=git_actor_username,
+        git_actor_token_secret=git_actor_token_secret,
+        git_actor_token_present=actor_token_available,
+        allow_auto_merge=allow_auto_merge_policy,
+        force_auto_merge=force_auto_merge_policy,
+    )
+
+
+outcome = perform_run()
+
+workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+policy_input = (
+    os.environ.get("INPUT_POLICY_PATH")
+    or os.environ.get("INPUT_POLICY-PATH")
+    or ".github/composer-sentinel.yml"
+)
+policy_path = (workspace / policy_input).resolve()
+policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest() if policy_path.exists() else ""
+
+payload = {
+    "repo": os.environ.get("GITHUB_REPOSITORY", "unknown/repo"),
+    "run_id": os.environ.get("GITHUB_RUN_ID", "0"),
+    "timestamp": datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat(),
+    "production_branch": outcome.production_branch,
+    "production_workflow_sync": outcome.production_workflow_sync,
+    "pr_base": outcome.pr_base,
+    "policy_path": str(policy_path),
+    "policy_hash": policy_hash,
+    "allow_self_update": (
+        (
+            os.environ.get("INPUT_ALLOW_SELF_UPDATE")
+            or os.environ.get("INPUT_ALLOW-SELF-UPDATE")
+            or "false"
+        ).lower()
+        == "true"
+    ),
+    "composer_version": outcome.composer_version,
+    "composer_audit": {
+        "advisories": outcome.resolved,
+        "skipped": outcome.skipped,
+        "unknown": outcome.unknown,
+    },
+    "runtime": outcome.runtime,
+    "sync": {"status": outcome.sync_status},
+    "git_actor": {
+        "username": outcome.git_actor,
+        "token_secret": outcome.git_actor_token_secret,
+        "token_present": outcome.git_actor_token_present,
+    },
+    "merge_policy": {
+        "allow_auto_merge": outcome.allow_auto_merge,
+        "force": outcome.force_auto_merge,
+    },
+    "renovate_guard_mode": (
+        os.environ.get("INPUT_RENOVATE_GUARD_MODE")
+        or os.environ.get("INPUT_RENOVATE-GUARD-MODE")
+        or "off"
+    ),
+    "renovate_signals": {},
+    "durable_pr": {
+        "branch": outcome.branch,
+        "base": outcome.pr_base,
+        "number": outcome.pr_number,
+        "url": outcome.pr_url,
+        "status": outcome.pr_status,
+    },
+}
+
+output_path = Path(os.environ.get("SENTINEL_REQUEST_PATH"))
+output_path.write_text(json.dumps(payload), encoding="utf-8")
+PY
+}
+
+create_automerge_request() {
+  local output="$1"
+  python3 - "$output" <<'PY'
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
+DEFAULT_BRANCH_PREFIX = "deps/"
+DEFAULT_BRANCH_COMPONENT = "composer-sentinel"
+DEFAULT_PRODUCTION_BRANCH = "main"
+
+
+def minimal_yaml_load(text: str) -> Dict[str, Any]:
+    root: Dict[str, Any] = {}
+    stack = [(0, root)]
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        key, sep, value = stripped.partition(":")
+        if not sep:
+            continue
+        value = value.lstrip()
+        while stack and indent < stack[-1][0]:
+            stack.pop()
+        current = stack[-1][1]
+        if not value:
+            nested: Dict[str, Any] = {}
+            current[key] = nested
+            stack.append((indent + 2, nested))
+            continue
+        if (value.startswith('"') and value.endswith('"')) or (
+            value.startswith("'") and value.endswith("'")):
+            parsed: Any = value[1:-1]
+        else:
+            lowered = value.lower()
+            if lowered in {"true", "false"}:
+                parsed = lowered == "true"
+            else:
+                parsed = value
+        current[key] = parsed
+    return root
+
+
+def load_policy(path: Path) -> Dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        import yaml  # type: ignore
+
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return loaded
+        return {}
+    except ModuleNotFoundError:
+        return minimal_yaml_load(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # pragma: no cover
+        print(
+            f"::warning::Failed to parse policy file for automerge request: {exc}",
+            file=sys.stderr,
+        )
+        try:
+            return minimal_yaml_load(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+
+def extract_pr_base(data: Dict[str, Any]) -> Optional[str]:
+    pr_section = data.get("pr") if isinstance(data, dict) else None
+    if isinstance(pr_section, dict):
+        base = pr_section.get("base")
+        if isinstance(base, str) and base.strip():
+            return base.strip()
+    return None
+
+
+def extract_production_branch(data: Dict[str, Any]) -> Optional[str]:
+    production_section = data.get("production") if isinstance(data, dict) else None
+    if isinstance(production_section, dict):
+        branch = production_section.get("branch")
+        if isinstance(branch, str) and branch.strip():
+            return branch.strip()
+    return None
+
+
+def extract_branch_prefix(data: Dict[str, Any]) -> Optional[str]:
+    pr_section = data.get("pr") if isinstance(data, dict) else None
+    if isinstance(pr_section, dict):
+        prefix = pr_section.get("branch_prefix")
+        if isinstance(prefix, str) and prefix.strip():
+            return prefix.strip()
+    return None
+
+
+def extract_merge_method(data: Dict[str, Any]) -> Optional[str]:
+    merge_policy = data.get("merge_policy") if isinstance(data, dict) else None
+    if isinstance(merge_policy, dict):
+        method = merge_policy.get("merge_method")
+        if isinstance(method, str) and method.strip():
+            return method.strip()
+    return None
+
+
+def parse_required_checks(raw_value: Optional[str]) -> List[str]:
+    if not raw_value:
+        return []
+    checks: List[str] = []
+    for chunk in raw_value.replace("\n", ",").split(","):
+        candidate = chunk.strip()
+        if candidate and candidate not in checks:
+            checks.append(candidate)
+    return checks
+
+
+def sanitize_branch_component(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]", "_", value)
+
+
+output_path = Path(os.environ.get("AUTOMERGE_REQUEST_PATH"))
+repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
+run_id = os.environ.get("GITHUB_RUN_ID", "0")
+
+policy_input = (
+    os.environ.get("INPUT_POLICY_PATH")
+    or os.environ.get("INPUT_POLICY-PATH")
+    or ".github/composer-sentinel.yml"
+)
+workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+policy_path = (workspace / policy_input).resolve()
+policy_data = load_policy(policy_path)
+
+repo_name = repo.split("/")[-1] if repo and "/" in repo else repo
+
+merge_policy_block = policy_data.get("merge_policy") if isinstance(policy_data, dict) else None
+allow_auto_merge_policy = False
+force_auto_merge_policy = False
+merge_method_policy = None
+if isinstance(merge_policy_block, dict):
+    allow_val = merge_policy_block.get("allow_auto_merge")
+    force_val = merge_policy_block.get("force")
+    if isinstance(allow_val, bool):
+        allow_auto_merge_policy = allow_val
+    if isinstance(force_val, bool):
+        force_auto_merge_policy = force_val
+    merge_method_policy = extract_merge_method(policy_data)
+
+input_merge_method = (
+    os.environ.get("INPUT_MERGE_METHOD")
+    or os.environ.get("INPUT_MERGE-METHOD")
+    or ""
+).strip()
+merge_method = input_merge_method or (merge_method_policy or "merge")
+if merge_method.lower() not in {"merge", "squash", "rebase"}:
+    merge_method = "merge"
+
+input_branch_override = (
+    os.environ.get("INPUT_PRODUCTION_BRANCH")
+    or os.environ.get("INPUT_PRODUCTION-BRANCH")
+    or ""
+).strip()
+policy_pr_base = extract_pr_base(policy_data)
+policy_production_branch = extract_production_branch(policy_data)
+
+if input_branch_override and (
+    not policy_production_branch
+    or input_branch_override.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
+):
+    production_branch = input_branch_override
+elif policy_production_branch:
+    production_branch = policy_production_branch
+else:
+    production_branch = DEFAULT_PRODUCTION_BRANCH
+
+pr_base = policy_pr_base or production_branch
+
+branch_prefix = extract_branch_prefix(policy_data) or DEFAULT_BRANCH_PREFIX
+main_branch_component = sanitize_branch_component(DEFAULT_BRANCH_COMPONENT)
+branch_name = f"{branch_prefix}{main_branch_component}"
+branch_candidates: List[str] = [branch_name]
+if repo_name:
+    repo_component = sanitize_branch_component(repo_name)
+    legacy_candidate = f"{branch_prefix}{repo_component}"
+    if legacy_candidate not in branch_candidates:
+        branch_candidates.append(legacy_candidate)
+
+required_checks_raw = (
+    os.environ.get("INPUT_REQUIRED_CHECKS")
+    or os.environ.get("INPUT_REQUIRED-CHECKS")
+)
+required_checks = parse_required_checks(required_checks_raw)
+
+allow_auto_merge = allow_auto_merge_policy
+force_auto_merge = force_auto_merge_policy
+
+git_actor_username: Optional[str] = None
+git_actor_token_secret: Optional[str] = None
+if isinstance(policy_data, dict):
+    git_block = policy_data.get("git")
+    if isinstance(git_block, dict):
+        actor_block = git_block.get("actor")
+        if isinstance(actor_block, dict):
+            username_val = actor_block.get("username")
+            token_secret_val = actor_block.get("token_secret")
+            if isinstance(username_val, str) and username_val.strip():
+                git_actor_username = username_val.strip()
+            if isinstance(token_secret_val, str) and token_secret_val.strip():
+                git_actor_token_secret = token_secret_val.strip()
+
+if git_actor_username and not git_actor_token_secret:
+    git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
+
+payload: Dict[str, Any] = {
+    "repo": repo,
+    "run_id": run_id,
+    "policy_path": str(policy_path),
+    "pr_number": 0,
+    "branch_prefix": branch_prefix,
+    "branch_name": branch_name,
+    "branch_candidates": branch_candidates,
+    "production_branch": production_branch,
+    "pr_base": pr_base,
+    "merge_method": merge_method.lower(),
+    "required_checks": required_checks,
+    "checks_ok": not required_checks,
+    "allow_merge": allow_auto_merge,
+    "force_merge": force_auto_merge,
+    "git_actor": {
+        "username": git_actor_username,
+        "token_secret": git_actor_token_secret,
+    },
+}
+
+output_path.write_text(json.dumps(payload), encoding="utf-8")
+PY
+}
+
 main() {
   if [[ $# -lt 1 ]]; then
     echo "::error::Missing command. Expected 'sentinel' or 'automerge'." >&2
@@ -35,9 +1535,23 @@ main() {
 
   case "${command}" in
     sentinel)
+      if ! has_flag "--request" "$@"; then
+        local req="/tmp/sentinel-request.json"
+        export SENTINEL_REQUEST_PATH="${req}"
+        create_sentinel_request "${req}"
+        set -- --request "${req}" "$@"
+      fi
+      "$(resolve_script "docker_auth")" login || true
       exec "$(resolve_script "sentinel")" "$@"
       ;;
     automerge)
+      if ! has_flag "--request" "$@"; then
+        local req="/tmp/automerge-request.json"
+        export AUTOMERGE_REQUEST_PATH="${req}"
+        create_automerge_request "${req}"
+        set -- --request "${req}" "$@"
+      fi
+      "$(resolve_script "docker_auth")" login || true
       exec "$(resolve_script "automerge")" "$@"
       ;;
     *)

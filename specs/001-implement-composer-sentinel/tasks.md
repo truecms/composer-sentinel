@@ -40,6 +40,36 @@
 - [X] **T026 [P]** Update `docs/composer-sentinel-spec-v3.md` and `/Users/ivan/websites/sites/composer-sentinel/specs/001-implement-composer-sentinel/quickstart.md` with any behavioural deltas discovered during implementation.
 - [X] **T027** Add GitHub Actions workflow `.github/workflows/tests.yml` installing bats and running contract/integration/unit test suites on push and PR.
 - [X] **T028** Final verification task: run full Sentinel + Automerge workflows in a dry-run environment, confirm integration tests pass, and document outcomes in the durable PR description.
+- [X] **T029** Detect PHP version constraints from `composer.json`/`composer.lock` and align the Sentinel runtime before executing Composer commands.
+- [X] **T030** Update the Docker build to install the PHP version resolved from the policy runtime configuration (`runtime.php.version`), falling back to Composer metadata (`config.platform.php` or `require.php`) only when the policy omits it, ensuring all Composer operations within a run execute under the same PHP minor version.
+- [X] **T031** Remove reliance on the action input defaulting `production-branch` to `main`, ensuring Sentinel suppresses the override notice when policy already provides the base branch and updating action metadata/documentation accordingly.
+- [X] **T032 [P]** Author failing integration test `/.tests/integration/test_dependency_release_notes_table.py` that asserts the durable PR body contains a dependency update table listing package, from → to versions, advisory IDs, and release notes links for each resolved advisory.
+- [X] **T033** Extend `src/sentinel.sh` to capture per-package version deltas and advisory metadata in the run artifact consumed by `render_pr.py`, including Packagist URLs needed for release notes resolution.
+- [X] **T034** Implement release notes enrichment utility in `src/release_notes.py` (or equivalent module) with unit coverage under `/.tests/unit/test_release_notes.py`, resolving changelog or GitHub release URLs from Packagist metadata and providing summary highlights.
+- [X] **T035** Update `src/render_pr.py` and `templates/pr_body.md.tmpl` to render the dependency update detail table with release notes links and highlights, ensuring append-only behaviour and backwards-compatible formatting for historic sections.
+- [X] **T036** Extend Sentinel and Automerge workflows to honour a policy-driven Git author (`git.actor.username/email/token_secret`), wire credentials into pushes/PR creation, update schema, templates, and README with setup guidance, and verify downstream workflows trigger when using the configured token.
+- [X] **T037 [P]** Author failing integration test `/.tests/integration/test_durable_pr_title.py` asserting the durable PR title uses the `sec:` prefix and enumerates each updated package with its target version.
+- [X] **T038** Extend `src/sentinel.sh` (or associated GitHub client helper) to compose and set the durable PR title according to the `sec:` convention, preserving existing title when no updates occur.
+- [X] **T039** Document the PR title convention in `templates/pr_body.md.tmpl` comments and update any operator messaging (`src/render_pr.py`) to warn when the title diverges from the expected `sec:` format.
+- [X] **T040 [P]** Add contract/integration coverage ensuring `merge_policy.force` still requires required status checks to succeed before automerge proceeds.
+- [X] **T041** Update `src/automerge.sh` and related helpers to raise/update a GitHub issue when merge conflicts prevent sentinel from completing, even in force mode; include unit coverage.
+- [X] **T042** Extend documentation (README, quickstart, policy spec) with guidance on force merges, conflict escalation, and check requirements once implementation lands.
+- [X] **T040 [P]** Author failing integration test `/.tests/integration/test_registry_auth.py` ensuring Sentinel logs into the configured Docker registry using environment variables and falls back to warnings when credentials are absent.
+- [X] **T041** Implement registry authentication helper (e.g., `src/docker_auth.sh`) that reads `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, and `SENTINEL_DOCKER_PASSWORD`/`SENTINEL_DOCKER_TOKEN`, performing `docker login` before image pulls and sanitising logs.
+- [X] **T042** Wire registry authentication into `entrypoint.sh`/workflow invocation paths so both Source and Target repositories attempt login prior to pulling the Sentinel image, emitting structured warnings on failure.
+- [X] **T043** Update documentation (`README.md`, `specs/001-implement-composer-sentinel/quickstart.md`, workflow examples) with Source/Target terminology and Docker registry configuration instructions emphasising GitHub secrets over policy files.
+- [X] **T044 [P]** Extend policy/unit tests (`/.tests/unit/test_policy_validator.py`) and fixtures to require `runtime.php.version` in `.github/composer-sentinel.yml`, covering invalid/missing values and ensuring schema alignment.
+- [X] **T045 [P]** Add integration test `/.tests/integration/test_runtime_php_version.py` that supplies a policy YAML with `runtime.php.version` (e.g., 8.3) and asserts all Sentinel composer invocations run under that PHP minor version regardless of composer.json contents.
+- [X] **T046** Update `schemas/policy.schema.json`, `validate_policy.py`, and related documentation to include the `runtime.php` block (version, optional extensions), marking `runtime.php.version` as required and documenting fallback behaviour when omitted.
+- [X] **T047** Refactor `src/sentinel.sh` (and helpers) to consume `runtime.php.version`, install/switch to the requested PHP interpreter before any composer commands, and remove reliance on composer.json/composer.lock detection except as a fallback when policy does not specify a version.
+- [X] **T048 [P]** Author failing integration test `/.tests/integration/test_existing_durable_pr_skip.py` that seeds a durable branch + open PR and asserts Sentinel exits early with `skipped-existing-pr` status and no push attempts.
+- [X] **T049** Implement durable branch/PR detection in `src/sentinel.sh`, short-circuiting before composer operations, logging the skip reason, and returning the new status.
+- [X] **T050** Update documentation and logging surfaces (`README.md`, quickstart, templates/pr_body.md.tmpl notices) to describe the durable PR skip behaviour and ensure operators know the workflow will not reprocess until the PR is merged.
+- [X] **T051** Align automerge target detection so `src/automerge.sh` relies on `pr.base` for both durable branch creation and merge targets, remove `merge_policy.target_branch` support from schema/runtime, and add regression coverage preventing divergent targets.
+- [X] **T052** Extend the policy schema, validator, and documentation to introduce a required `production.branch` (with optional `workflow_sync`) distinct from `pr.base`, including fixtures exercising both matching and divergent configurations.
+- [X] **T053** Update `entrypoint.sh`, `src/sentinel.sh`, and related helpers to source the production branch from the new policy field, ensure durable PR rebases from `production.branch`, and emit notices when scheduled sync is required.
+- [X] **T054 [P]** Add contract/integration coverage validating behaviour when `production.branch` differs from `pr.base`, including enforcement that Sentinel refuses to proceed if the sync workflow flag is true but the workflow file is absent.
+- [X] **T055** Provide a templated GitHub Actions workflow `.github/workflows/sentinel-sync.yml` that fast-forwards `pr.base` from `production.branch`, wire it into repository templates, and document scheduling/setup guidance.
 
 ## Dependencies
 - Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).
@@ -50,6 +80,29 @@
 - T018 depends on T012; T019 depends on durable PR readiness (T012–T015).
 - T020 depends on policy validation (T017) and durable PR flow (T012).
 - T022 requires preceding GitHub interactions from T015–T019.
+- T029 must complete before adjusting Docker packaging in T030.
+- T032 depends on durable PR integration scaffolding from T008 and renderer scaffolding from T015.
+- T033 depends on sentinel core orchestration (T012–T014) and advisory parsing (T013).
+- T034 depends on policy validation outputs (T017) and new metadata emitted in T033.
+- T035 depends on renderer groundwork (T015), enrichment utilities (T034), and template availability (T021).
+- T036 depends on durable PR orchestration (T012–T015) and policy/schema updates (T017), and must land before documenting or enforcing workflow behaviour in README/quickstart.
+- T037 depends on durable PR integration scaffolding from T008, renderer scaffolding from T015, and policy documentation from T021.
+- T038 depends on sentinel core orchestration (T012–T014) and GitHub client utilities (T022).
+- T039 depends on template updates (T021), renderer enhancements (T035), and title setting logic (T038).
+- T040 depends on automerge wiring (T036) and should run before implementing conflict handling (T041).
+- T041 depends on T012–T015 and T036, and should follow the new tests from T040.
+- T042 depends on T036, T040, and T041 to ensure docs reflect actual behaviour.
+- T040 depends on integration scaffolding from T008 and Docker tooling from T001.
+- T041 depends on registry tests from T040 and sentinel orchestration (T012–T014).
+- T042 depends on registry helper (T041) and GitHub workflow integrations (T022).
+- T043 depends on implementation work (T041–T042) and documentation baselines (README.md, quickstart).
+- T044 depends on policy validation groundwork (T017) and must complete before runtime PHP implementation tasks.
+- T045 depends on integration scaffolding from T008/T015 and the schema update in T046.
+- T046 depends on policy validation tooling (T017) and precedes runtime runtime implementation (T047) and Docker packaging changes (T030).
+- T047 depends on runtime schema updates (T046), Docker packaging work (T030), and existing composer execution flow (T012–T014).
+- T048 depends on durable PR integration scaffolding from T008 and branch prefix documentation from T021.
+- T049 depends on detection tests from T048 and sentinel orchestration (T012–T014).
+- T050 depends on implementation work (T049) and documentation baselines updated in T043.
 - Polish tasks (T023–T028) run after core implementation.
 
 ## Parallel Execution Example

@@ -69,6 +69,11 @@ truecms/composer-sentinel/
 - `src/null_severity_issue.sh sync` consumes the same client to create or update the consolidated unknown-severity issue, following pagination to locate existing issues with the `composer-sentinel:unknown-severity` label and offering a `--dry-run` preview.
 - `.tests/perf/test_large_lockfile.sh` executes a high-volume Sentinel run (2,000 advisories) and fails if runtime exceeds the ten minute SLO, providing a repeatable performance guardrail.
 - `.github/workflows/tests.yml` runs contract, integration, unit, and performance checks on every push/PR so CI catches regressions before release.
+- Sentinel now requires `runtime.php.version` in policy. The Docker image ships PHP 8.2, 8.3, and 8.4 and switches the interpreter with `update-alternatives`; when policy omits the runtime Sentinel falls back to Composer’s platform config.
+- Sentinel captures dependency update metadata (from → to, advisories, Packagist metadata) and renders a `Dependency Updates` table with release notes links in the durable PR body.
+- Durable PR titles are normalised to the `sec: package -> version` convention and `render_pr.py` warns when the live title diverges.
+- Automerge raises or updates a labelled GitHub issue whenever merge conflicts block the durable PR—even in force mode—so operators can resolve conflicts without hunting through logs.
+- Entry points attempt Docker registry authentication up-front using `SENTINEL_DOCKER_*` secrets (both Source and Target repos). Missing credentials surface as warnings rather than hard failures.
 
 ---
 
@@ -87,6 +92,14 @@ mode:
   min_severity: high            # low | medium | high | critical
   abandoned: report             # ignore | report | fail
 
+runtime:
+  php:
+    version: '8.3'              # required: minor version Sentinel will install/switch to
+
+# Runtime governs the PHP interpreter used for every Composer invocation. When omitted Sentinel
+# falls back to composer.json/config.platform.php (or the lockfile `platform` section), but policy
+# validation now requires an explicit `runtime.php.version` to avoid ambiguity across environments.
+
 filters:
   exclude_packages:             # never update these, even if vulnerable
     - drupal/thunder_theme
@@ -94,21 +107,41 @@ filters:
   only_packages: []             # optional allow-list, usually empty
 
 pr:
-  branch_prefix: "security/"    # prefix for PR branches created by Sentinel
-  base: main                    # base branch for the PR
+  branch_prefix: "deps/"    # prefix for PR branches created by Sentinel
+  base: renovate                # durable PR targets the staging branch
   title: "chore: composer security updates"
   labels: ["security", "automated"]
   draft: true                   # open PR as draft first
   reviewers: ["alice", "bob"]   # request reviews from these users
 
+production:
+  branch: main                  # canonical production branch feeding Sentinel
+  workflow_sync: true           # require scheduled sync workflow when branch != pr.base
+
+git:
+  actor:
+    username: security-bot       # GitHub username with write access
+    email: security-bot@example.com
+    token_secret: COMPOSER_SENTINEL_TOKEN
+
+# `production.branch` is the canonical source of truth for customer traffic.
+# Repositories may set `pr.base` to a staging branch (e.g., renovate) while keeping
+# Sentinel’s rebases anchored to production. When `workflow_sync` is true a
+# scheduled sync workflow must exist to fast-forward `pr.base` from production.
+# Sentinel fails fast with an actionable error when this workflow is absent so
+# that durable security PRs never diverge from production commits.
+
 merge_policy:
   allow_auto_merge: true
+  force: false                # set true to merge even when allow_auto_merge is false
   merge_method: squash          # merge | squash | rebase
-  target_branch: main           # usually same as pr.base
+  # Sentinel uses `pr.base` as both the durable branch base and merge target.
+  # Regardless of force, all required status checks must succeed; if Sentinel
+  # encounters merge conflicts it skips the merge and raises/updates a GitHub issue.
 
 self_update:
   enabled: false
-  branch_prefix: "security/update-action/"
+  branch_prefix: "deps/update-action/"
   workflow_glob: ".github/workflows/*.yml"
   pin: "major"                  # major | exact
   action_repo: "truecms/composer-sentinel"
@@ -133,9 +166,12 @@ sync:
   source_branch: production     # branch to sync into the Sentinel PR branch
   mode: rebase                  # rebase | merge
   message: "chore: sync production into security branch before updates"
-
-# Git identity is set via environment variables in the workflow:
-#   SENTINEL_GIT_NAME, SENTINEL_GIT_EMAIL
+# Sentinel infers git author identity from git.actor. When `token_secret` is
+# omitted the default `COMPOSER_SENTINEL_TOKEN` secret is used; workflows must
+# expose that variable so durable PR pushes originate from a user token and do
+# not suppress downstream workflows. Setting `merge_policy.force: true` overrides
+# `allow_auto_merge` and allows the automerge workflow to proceed even when
+# policy gates would normally block it (use sparingly).
 ```
 
 Notes:
@@ -157,7 +193,7 @@ Notes:
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "required": ["mode", "filters", "pr", "merge_policy", "self_update", "unknown_severity", "renovate_guard", "sync"],
+  "required": ["runtime", "production"],
   "additionalProperties": false,
   "properties": {
     "mode": {
@@ -193,14 +229,22 @@ Notes:
         "reviewers": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "production": {
+      "type": "object",
+      "required": ["branch"],
+      "additionalProperties": false,
+      "properties": {
+        "branch": { "type": "string" },
+        "workflow_sync": { "type": "boolean" }
+      }
+    },
     "merge_policy": {
       "type": "object",
-      "required": ["allow_auto_merge", "merge_method", "target_branch"],
+      "required": ["allow_auto_merge", "merge_method"],
       "additionalProperties": false,
       "properties": {
         "allow_auto_merge": { "type": "boolean" },
-        "merge_method": { "enum": ["merge", "squash", "rebase"] },
-        "target_branch": { "type": "string" }
+        "merge_method": { "enum": ["merge", "squash", "rebase"] }
       }
     },
     "self_update": {
@@ -640,6 +684,17 @@ echo "Sentinel run completed"
 
 ---
 
+## production ↔ durable branch sync
+
+When `pr.base` differs from `production.branch`, repositories MUST configure a scheduled GitHub Actions workflow that fast-forwards the durable branch from production (one way). The template workflow (`.github/workflows/sentinel-sync.yml`) performs:
+
+1. Checkout production branch with `actions/checkout`.
+2. Fetch the durable branch (from `pr.base`).
+3. Fast-forward merge production → durable branch.
+4. Push only when the merge succeeds and introduces commits.
+
+The workflow skips automatically when the branches already match. Sentinel’s own run continues to rebase from `production.branch`, ensuring remediation applies cleanly even if the scheduled sync lags temporarily.
+
 ## automerge flow
 
 `src/automerge.sh` merges the Sentinel PR and, if enabled, the self-update PR, each with its own merge policy.
@@ -655,7 +710,6 @@ yqread() { yq -r "$1" "$CONFIG_PATH"; }
 S_PREFIX="$(yqread '.pr.branch_prefix')"
 S_METHOD="$(yqread '.merge_policy.merge_method')"
 S_ALLOW="$(yqread '.merge_policy.allow_auto_merge')"
-S_TARGET="$(yqread '.merge_policy.target_branch')"
 
 # Self-update PR settings
 U_ENABLED="$(yqread '.self_update.enabled')"
@@ -667,7 +721,7 @@ API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
 AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json")
 
 merge_if_green() {
-  local prefix="$1" method="$2" allow="$3" target="$4" kind="$5"
+  local prefix="$1" method="$2" allow="$3" kind="$4"
   [ "$allow" != "true" ] && echo "$kind auto-merge disabled." && return 0
 
   PRS=$(curl -fsSL "${AUTH[@]}" "$API/pulls?state=open&per_page=100")
@@ -677,16 +731,6 @@ merge_if_green() {
   BASE=$(echo "$PR" | jq -r '.base.ref // empty')
 
   [ -z "$NUM" ] && echo "No open $kind PR found." && return 0
-
-  # Create target branch if needed and rebase PR
-  if [ -n "$target" ] && [ "$target" != "$BASE" ]; then
-    if ! curl -fsSL "${AUTH[@]}" "$API/branches/$target" >/dev/null 2>&1; then
-      base_sha=$(curl -fsSL "${AUTH[@]}" "$API/branches/$BASE" | jq -r '.commit.sha')
-      curl -fsSL -X POST "${AUTH[@]}" "$API/git/refs" -d @<(jq -n --arg ref "refs/heads/$target" --arg sha "$base_sha" '{ref:$ref, sha:$sha}')
-    fi
-    curl -fsSL -X PATCH "${AUTH[@]}" "$API/pulls/${NUM}" -d @<(jq -n --arg base "$target" '{base:$base}')
-    BASE="$target"
-  fi
 
   STATE=$(curl -fsSL "${AUTH[@]}" "$API/commits/${REF}/status" | jq -r '.state')
   echo "$kind combined status for ${REF}: ${STATE}"
@@ -700,9 +744,9 @@ merge_if_green() {
   echo "Merged $kind PR #$NUM into $BASE"
 }
 
-merge_if_green "$S_PREFIX" "$S_METHOD" "$S_ALLOW" "$S_TARGET" "Sentinel"
+merge_if_green "$S_PREFIX" "$S_METHOD" "$S_ALLOW" "Sentinel"
 if [ "$U_ENABLED" = "true" ]; then
-  merge_if_green "$U_PREFIX" "$U_METHOD" "$U_ALLOW" "" "Self-update"
+  merge_if_green "$U_PREFIX" "$U_METHOD" "$U_ALLOW" "Self-update"
 fi
 ```
 
@@ -944,4 +988,3 @@ We default to `GITHUB_TOKEN`. It can create and update PRs and issues. It does n
 - Keep the policy schema tight. `additionalProperties: false` is deliberate.
 - Write unit-like smoke tests where practical in bash or Python to validate templating and JSON parsing.
 ```
-

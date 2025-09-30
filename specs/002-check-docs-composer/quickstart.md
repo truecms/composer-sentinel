@@ -66,7 +66,7 @@ pytest tests/contract/test_render_pr.py
 ## 6. Clean Up
 - Remove temporary branch created by Sentinel if running against a shared repository.
 ```bash
-git push origin :security/<slug>  # replace with actual branch name
+git push origin :deps/<slug>  # replace with actual branch name
 ```
 
 ## Troubleshooting

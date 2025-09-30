@@ -30,7 +30,7 @@
 - Phase 3-4: Implementation execution (manual or via tools)
 
 ## Summary
-Deliver a Docker-based GitHub Action (`sentinel` + `automerge`) that performs security-only Composer remediations via a durable security PR, validates the repository policy schema, keeps workflows green with actionable warnings, and maintains audit-ready observability (structured logs, PR body append, consolidated unknown-severity issue). Approach: single image with shared entrypoint, rebase-first branch hygiene, strict JSON Schema validation for `.github/composer-sentinel.yml`, warning-first failure handling, and append-only reporting surfaces.
+Deliver a Docker-based GitHub Action (`sentinel` + `automerge`) that performs security-only Composer remediations via a durable security PR, validates the repository policy schema, keeps workflows green with actionable warnings, and maintains audit-ready observability (structured logs, release-notes-enriched PR tables, security-prefixed PR titles, Docker-authenticated image pulls, consolidated unknown-severity issue). Approach: single image with shared entrypoint, rebase-first branch hygiene, strict JSON Schema validation for `.github/composer-sentinel.yml`, warning-first failure handling, GitHub Actions-based registry authentication, append-only reporting surfaces, policy-driven Git author configuration (defaulting to the existing `COMPOSER_SENTINEL_TOKEN` secret), and early-exit detection when an existing durable PR is already open.
 
 ## Technical Context
 **Language/Version**: Bash (POSIX) + Python 3.11 scripts within Docker; Composer ≥ 2.8.0  
@@ -47,10 +47,10 @@ Deliver a Docker-based GitHub Action (`sentinel` + `automerge`) that performs se
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
 - [x] Security-Only Remediation: Plan confines updates to Composer advisories/abandoned packages and records exclusions in durable PR summaries.
-- [x] Durable Security PR Flow: Reuse `security/*` branch, rebase from production before lockfile changes, never touch default branch directly.
+- [x] Durable Security PR Flow: Reuse `deps/*` branch, rebase from production before lockfile changes, never touch default branch directly.
 - [x] Policy Traceability: Schema-first validation of `.github/composer-sentinel.yml`, synchronized documentation/templates, appendable run summaries.
-- [x] Always-Green Automation: Workflows exit zero with warning annotations for blockers; rollback safeguards written before implementation.
-- [x] Auditable Observability: Structured stdout + PR body tables + consolidated issue ensure historical trail without reruns.
+- [x] Always-Green Automation: Workflows exit zero with warning annotations for blockers; rollback safeguards written before implementation; Sentinel warns (instead of failing) when registry credentials are absent while explaining rate-limit impacts for Source and Target repositories and short-circuits when the durable PR already exists.
+- [x] Auditable Observability: Structured stdout + PR body tables (now including release notes and advisory links) + security-prefixed titles + container-auth status + consolidated issue ensure historical trail without reruns.
 
 ## Project Structure
 
@@ -137,6 +137,7 @@ AGENTS.md
 - For each contract (sentinel, automerge, unknown severity issue), create failing contract tests and implementation tasks.
 - For each entity in data model, schedule model/service work (e.g., sentinel run lifecycle, policy validator, logging renderer).
 - For each quickstart scenario, generate integration test tasks validating durable PR updates, unknown severity escalation, always-green workflow behaviour.
+- Schedule new tasks to capture release-note enrichment, PR title automation, Docker registry authentication, and durable PR skip logic: failing tests for the dependency summary table, registry login helpers, branch/PR detection, renderer/title updates, and template adjustments aligned with Constitution V observability expectations.
 - Include tasks for schema evolution, template updates, and documentation refresh per Constitution III.
 
 **Ordering Strategy**:
@@ -148,7 +149,7 @@ AGENTS.md
 6. Polish: logging, performance guardrails, docs sync
 - Mark `[P]` for tasks touching disjoint files (e.g., sentinel vs automerge scripts) once dependencies satisfied.
 
-**Estimated Output**: 28-32 ordered tasks in `tasks.md`, including explicit security-only, observability, and policy traceability checks.
+**Estimated Output**: 40-44 ordered tasks in `tasks.md`, including explicit security-only, observability, and policy traceability checks.
 
 **IMPORTANT**: This phase is executed by the /tasks command, NOT by /plan
 

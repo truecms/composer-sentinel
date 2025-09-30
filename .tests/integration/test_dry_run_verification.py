@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,19 @@ def test_full_dry_run_path_updates_pr_and_automerge(tmp_path: Path) -> None:
     assert "pr_body_section" in sentinel_payload
 
     automerge_request = tmp_path / "automerge-request.json"
+    branch_name = sentinel_payload["pr"].get("branch", "deps/composer-sentinel")
+    if "/" in branch_name:
+        branch_prefix = branch_name[: branch_name.rfind("/") + 1]
+    else:
+        branch_prefix = ""
+    branch_candidates = [branch_name]
+    legacy_candidate = f"{branch_prefix}example" if branch_prefix else None
+    if legacy_candidate and legacy_candidate not in branch_candidates:
+        branch_candidates.append(legacy_candidate)
+
+    production_branch = sentinel_payload.get("production_branch", "main")
+    pr_base = sentinel_payload.get("pr", {}).get("base", production_branch)
+
     automerge_request.write_text(
         json.dumps(
             {
@@ -37,16 +51,31 @@ def test_full_dry_run_path_updates_pr_and_automerge(tmp_path: Path) -> None:
                 "required_checks": ["tests"],
                 "checks_ok": True,
                 "allow_merge": True,
+                "force_merge": False,
+                "branch_prefix": branch_prefix or "deps/",
+                "branch_name": branch_name,
+                "branch_candidates": branch_candidates,
+                "production_branch": production_branch,
+                "pr_base": pr_base,
+                "git_actor": {
+                    "username": "sentinel-bot",
+                    "token_secret": "COMPOSER_SENTINEL_TOKEN",
+                },
             }
         ),
         encoding="utf-8",
     )
+
+    env = os.environ.copy()
+    env.setdefault("AUTOMERGE_TEST_MODE", "1")
+    env.setdefault("COMPOSER_SENTINEL_TOKEN", "test-token")
 
     automerge_proc = subprocess.run(
         [str(AUTOMERGE), "--request", str(automerge_request), "--output", "json"],
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
 
     assert automerge_proc.returncode == 0, automerge_proc.stderr

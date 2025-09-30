@@ -6,13 +6,43 @@ ARG YQ_VERSION=4.44.3
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        git \
-        jq \
-        curl \
         ca-certificates \
-        php-cli \
-        php-zip \
+        curl \
+        git \
+        gnupg \
+        jq \
+        lsb-release \
+        software-properties-common \
         unzip \
+    && echo "deb https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/sury-php.list \
+    && curl -sSL https://packages.sury.org/php/apt.gpg | gpg --dearmor -o /etc/apt/trusted.gpg.d/sury-php.gpg \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        php8.2-cli \
+        php8.2-zip \
+        php8.2-xml \
+        php8.2-curl \
+        php8.2-gd \
+        php8.2-mbstring \
+        php8.2-intl \
+        php8.3-cli \
+        php8.3-zip \
+        php8.3-xml \
+        php8.3-curl \
+        php8.3-gd \
+        php8.3-mbstring \
+        php8.3-intl \
+        php8.4-cli \
+        php8.4-zip \
+        php8.4-xml \
+        php8.4-curl \
+        php8.4-gd \
+        php8.4-mbstring \
+        php8.4-intl \
+    && update-alternatives --install /usr/bin/php php /usr/bin/php8.2 82 \
+    && update-alternatives --install /usr/bin/php php /usr/bin/php8.3 83 \
+    && update-alternatives --install /usr/bin/php php /usr/bin/php8.4 84 \
+    && update-alternatives --set php /usr/bin/php8.3 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -sS https://getcomposer.org/installer \
@@ -21,6 +51,8 @@ RUN curl -sS https://getcomposer.org/installer \
         --filename=composer \
         --version=${COMPOSER_VERSION} \
     && composer --version
+
+RUN pip install --no-cache-dir pyyaml
 
 RUN curl -sSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
     -o /usr/local/bin/yq \

@@ -11,7 +11,9 @@
   - `advisories_skipped` (array<SkippedAdvisory>)
   - `unknown_severity` (array<UnknownSeverityItem>)
   - `warnings` (array<string> actionable guidance)
-  - `status` (enum: `updated-pr`, `no-changes`, `blocked`)
+  - `status` (enum: `updated-pr`, `no-changes`, `blocked`, `skipped-existing-pr`)
+  - `registry_auth` (RegistryCredentials reference indicating whether authenticated pull succeeded)
+  - `skip_reason` (string optional; populated when `status` starts with `skipped-`)
 - **Relationships**:
   - Links to `DurableSecurityPullRequest` (one-to-one per run)
   - Links to `UnknownSeverityIssue` (optional, updates existing issue)
@@ -19,11 +21,14 @@
 ## Entity: DurableSecurityPullRequest
 - **Purpose**: The long-lived branch and PR holding security updates.
 - **Fields**:
-  - `branch_name` (string, prefix `security/`)
-  - `base_branch` (string, typically `main` or production branch)
+  - `branch_name` (string, prefix `deps/`)
+  - `base_branch` (string, sourced from policy `pr.base` and defaulting to `production.branch`)
   - `head_sha` (git SHA)
   - `pr_number` (integer)
   - `run_history` (ordered list of SentinelRun references)
+  - `detail_sections` (array<DependencyUpdateSummary>)
+  - `title` (string current durable PR title)
+  - `title_format_version` (semver string controlling how Sentinel composes the `sec:` title)
   - `sync_strategy` (enum: `rebase`, `merge`)
   - `status_checks_required` (array<string>)
   - `annotations` (array<Annotation>)
@@ -41,6 +46,9 @@
   - `severity` (enum: `low`, `medium`, `high`, `critical`, `unknown`)
   - `resolution_type` (enum: `update`, `policy-excluded`, `blocked`)
   - `notes` (string)
+  - `release_notes_url` (string URL to upstream release notes/changelog; MUST be HTTPS when provided)
+  - `source_link` (string URL to Packagist or repository compare view for the update)
+  - `release_highlights` (string summary capturing key changes pulled into the PR body table)
 
 ## Entity: SkippedAdvisory
 - **Purpose**: Tracks vulnerabilities left unresolved due to policy exclusions or blockers.
@@ -71,6 +79,12 @@
   - `filters.exclude_packages` (array<string>)
   - `filters.only_packages` (array<string>)
   - `pr.branch_prefix` (string)
+  - `pr.base` (string durable PR base branch; defaults to `production.branch` when omitted)
+  - `production.branch` (string mandatory production branch reference)
+  - `production.workflow_sync` (bool requiring scheduled sync workflow when `pr.base` diverges)
+  - `git.actor.username` (string GitHub login with repository write access)
+  - `git.actor.email` (string email used for commits)
+  - `git.actor.token_secret` (string secret name providing PAT/App token for pushes; defaults to `COMPOSER_SENTINEL_TOKEN` when omitted)
   - `merge_policy.allow_auto_merge` (bool)
   - `self_update.enabled` (bool)
   - `unknown_severity.create_issue` (bool)
@@ -102,12 +116,13 @@
 - **Relationships**:
   - Depends on `DurableSecurityPullRequest`
   - Reacts to `SentinelRun` outputs
+  - Merges into the policy-defined `pr.base` branch; divergence from `production.branch` requires the scheduled sync workflow to run successfully
 
 ## Entity: SelfUpdateTask
 - **Purpose**: Keeps consumer workflows pinned to approved major tag.
 - **Fields**:
   - `target_version` (semver tag)
-  - `branch_prefix` (string `security/update-action/`)
+  - `branch_prefix` (string `deps/update-action/`)
   - `workflow_glob` (string)
   - `merge_policy` (object mirroring policy schema)
   - `last_attempted` (timestamp)
@@ -117,3 +132,27 @@
 - `SentinelRun` updates `DurableSecurityPullRequest`, `UnknownSeverityIssue`, and influences `AutomergeWorkflow` readiness.
 - `ComposerSentinelPolicy` informs behaviour of all operational entities; schema updates must occur in lockstep with code.
 - `SelfUpdateTask` and `AutomergeWorkflow` operate on separate branches but share the same release automation.
+- `DependencyUpdateSummary` rows are generated from `AdvisoryResolution` data during each `SentinelRun` and appended to `DurableSecurityPullRequest.detail_sections` for PR body rendering via `render_pr.py` and `templates/pr_body.md.tmpl`.
+- Durable PR title metadata (`DurableSecurityPullRequest.title`) is regenerated each run from `AdvisoryResolution` packages to maintain the `sec:` prefix contract without losing human edits when no updates occur.
+- `RegistryCredentials` (when present) are consumed at the beginning of each `SentinelRun` to authenticate Docker pulls in both Source and Target repositories.
+- `SentinelRun.status = skipped-existing-pr` indicates Sentinel detected an active durable branch + PR and short-circuited without modifying Composer artifacts.
+
+## Entity: DependencyUpdateSummary
+- **Purpose**: Represents a single table row rendered in the durable PR detailing dependency updates.
+- **Fields**:
+  - `package` (string vendor/name)
+  - `from_version` (string)
+  - `to_version` (string)
+  - `advisory_ids` (array<string> of GHSA/CVE identifiers driving the update)
+  - `release_notes_url` (string URL pointing to upstream release notes or changelog)
+  - `source_link` (string URL to Packagist package or compare diff)
+  - `release_highlights` (string summarising key changes or security notes for reviewers)
+
+## Entity: RegistryCredentials
+- **Purpose**: Captures Docker registry login inputs supplied via GitHub Actions secrets.
+- **Fields**:
+  - `registry` (string hostname, e.g., `ghcr.io`)
+  - `username` (string; stored as secret reference in workflows)
+  - `password_secret` (string name of secret/token variable; actual value never stored)
+  - `authenticated` (boolean indicating whether login succeeded this run)
+  - `warning` (string optional message emitted when login skipped or failed)
