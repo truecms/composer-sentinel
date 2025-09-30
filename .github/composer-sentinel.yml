@@ -1,0 +1,62 @@
+# Example policy for Composer Sentinel consumers
+# Copy into your repository and tailor to match your risk posture.
+
+mode:
+  strategy: require          # require | update | lock-only
+  max_bump: patch            # patch | minor | major
+  include_dev: false
+  min_severity: high         # low | medium | high | critical | unknown
+  abandoned: report          # ignore | report | fail
+
+filters:
+  exclude_packages: []
+  only_packages: []
+
+pr:
+  branch_prefix: "deps/"
+  base: main                 # durable PR targets this branch before merging
+  title: "sec: composer security updates"
+  labels: ["security", "automated"]
+  draft: false
+
+production:
+  branch: main               # canonical production branch
+  workflow_sync: true        # require sentinel-sync workflow when pr.base diverges
+
+runtime:
+  php:
+    version: "8.4"           # Sentinel selects this PHP minor before running Composer
+
+git:
+  actor:
+    username: security-bot
+    email: security-bot@example.com
+    token_secret: COMPOSER_SENTINEL_TOKEN
+
+merge_policy:
+  allow_auto_merge: true
+  force: false                # set true to bypass allow_auto_merge gate (still requires checks)
+  merge_method: squash        # merge | squash | rebase
+
+unknown_severity:
+  create_issue: true
+  labels: ["security", "priority: high", "composer-sentinel:unknown-severity"]
+  assignees: []
+
+renovate_guard:
+  mode: warn                 # off | warn | block
+  labels_to_detect: ["renovate"]
+  branch_prefixes: ["renovate/"]
+
+self_update:
+  enabled: false
+  branch_prefix: "deps/update-action/"
+  workflow_glob: ".github/workflows/*.yml"
+  pin: major
+  action_repo: "truecms/composer-sentinel"
+
+sync:
+  enable: true
+  source_branch: main
+  mode: rebase               # rebase | merge
+  message: "chore: sync production into security branch before updates"
