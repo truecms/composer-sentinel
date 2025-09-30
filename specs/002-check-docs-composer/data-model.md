@@ -10,8 +10,10 @@
   - `mode.abandoned` (`ignore|report|fail`) – determines abandoned package handling.  
   - `filters.exclude_packages[]` – packages Sentinel never touches.  
   - `filters.only_packages[]` – optional allow-list.  
-  - `pr.*` – branch prefix, base branch, title, labels, draft flag, reviewers.  
-  - `merge_policy.*` – auto-merge enablement, method, target branch.  
+  - `pr.*` – branch prefix, durable base branch, title, labels, draft flag, reviewers.  
+  - `production.branch` – canonical production branch used for rebases.  
+  - `production.workflow_sync` – boolean requiring the scheduled `.github/workflows/sentinel-sync.yml` guard when `pr.base` diverges.  
+  - `merge_policy.*` – auto-merge enablement, method.  
   - `self_update.*` – optional workflow self-update settings.  
   - `unknown_severity.*` – consolidated issue metadata and consolidation flag.  
   - `renovate_guard.*` – mode (`off|warn|block`), detection labels, branch prefixes.  
@@ -47,5 +49,5 @@
 ## Auto-merge Workflow Context
 - **Inputs**: Policy merge settings (`merge_policy.*`, `self_update.*`).  
 - **States**: `idle` → `merge attempt` → `merged` or `deferred`.  
-- **Data Elements**: Combined status from `/commits/{sha}/status`, PR reference, merge method, optional target branch creation.  
+- **Data Elements**: Combined status from `/commits/{sha}/status`, PR reference, merge method, policy-driven durable base branch.  
 - **Relationships**: Consumes security PR metadata; may open GitHub notifications on merge success or deferral.

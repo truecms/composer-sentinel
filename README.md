@@ -45,7 +45,7 @@ templates/
 - GitHub Actions permissions to create/update PRs, issues, workflow files, and trigger downstream pipelines (`contents: write`, `pull_requests: write`, `issues: write`, `workflows: write`).
 - Secrets (Target Repository): `SENTINEL_GIT_NAME`, `SENTINEL_GIT_EMAIL`, `COMPOSER_SENTINEL_TOKEN`, and container registry credentials `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, plus either `SENTINEL_DOCKER_PASSWORD` or `SENTINEL_DOCKER_TOKEN`.
 - Secrets/variables (Source Repository): mirror the `SENTINEL_DOCKER_*` secrets so CI workflows that build/publish the Sentinel Docker image authenticate before pulling or pushing. Do **not** commit these credentials or store them in policy files.
-- Recommended: declare your PHP runtime in `composer.json` (`"config": { "platform": { "php": "8.3.12" } }`) so Sentinel can match the interpreter before running `composer audit`.
+- Policy requires `runtime.php.version` in `.github/composer-sentinel.yml`; declare the Composer runtime explicitly (e.g. `8.3`) so Sentinel installs/switches to the matching PHP minor before running Composer.
 
 ## Container Registry Authentication
 Sentinel pulls its Docker image at runtime. To avoid anonymous registry limits and to support private registries:
@@ -73,10 +73,14 @@ filters:
 
 pr:
   branch_prefix: "deps/"
-  base: main
+  base: renovate
   title: "chore: composer security updates"
   labels: ["security", "automated"]
   draft: true
+
+production:
+  branch: main
+  workflow_sync: true
 
 git:
   actor:
@@ -88,10 +92,13 @@ merge_policy:
   allow_auto_merge: true
   force: false                # set true to force merges even when allow_auto_merge is false
   merge_method: squash
-  target_branch: main
+  # Sentinel uses `pr.base` as both the base branch for durable PRs and the merge target.
   # Force mode still requires all required status checks to succeed; Sentinel
   # will refuse to merge if conflicts are present and will raise/update a GitHub
   # issue documenting the conflict for follow-up.
+  # Ensure the PAT owner supplying COMPOSER_SENTINEL_TOKEN can bypass branch
+  # protection ("Bypass branch protection rules" permission or bypass list entry);
+  # otherwise GitHub keeps the PR in mergeable_state='blocked'.
 
 unknown_severity:
   create_issue: true
@@ -108,7 +115,7 @@ self_update:
 ```
 > ⚠️ Registry credentials (`SENTINEL_DOCKER_*`) stay in GitHub Actions secrets for both Source and Target repositories; never commit them or add them to policy files.
 
-Refer to `schemas/policy.schema.json` for the exhaustive list of fields. Set `merge_policy.force: true` when you need Sentinel’s auto-merge entrypoint to proceed even if `allow_auto_merge` is false (for example, on emergency remediation branches). The run fails fast (but exits zero) when validation errors are detected and prints actionable schema pointers.
+Refer to `schemas/policy.schema.json` for the exhaustive list of fields. When `production.branch` differs from `pr.base`, include the provided `.github/workflows/sentinel-sync.yml` workflow in your repository to fast-forward the durable branch from production on a schedule; the workflow exits early when both branches match. Sentinel fails fast with an explicit error when `production.workflow_sync: true` and the sync workflow is missing so that repositories do not drift from production. Set `merge_policy.force: true` when you need Sentinel’s auto-merge entrypoint to proceed even if `allow_auto_merge` is false (for example, on emergency remediation branches). The run fails fast (but exits zero) when validation errors are detected and prints actionable schema pointers.
 
 ## Using Sentinel in Another Repository (Target Repository)
 1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).

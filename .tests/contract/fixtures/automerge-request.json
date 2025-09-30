@@ -14,7 +14,7 @@
     "deps/example"
   ],
   "production_branch": "main",
-  "target_branch": "main",
+  "pr_base": "main",
   "git_actor": {
     "username": "sentinel-bot",
     "token_secret": "COMPOSER_SENTINEL_TOKEN"

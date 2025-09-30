@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
+from release_notes import ReleaseNotes, resolve_release_notes
+
 ResolvedEntry = Dict[str, str]
 SkippedEntry = Dict[str, str]
 UnknownEntry = Dict[str, str]
@@ -248,6 +250,7 @@ def build_pr_tables(
     resolved: Iterable[ResolvedEntry],
     skipped: Iterable[SkippedEntry],
     unknown: Iterable[UnknownEntry],
+    dependency_updates: Optional[Iterable[Dict[str, Any]]] = None,
 ) -> Dict[str, str]:
     """Return Markdown tables for resolved, skipped, and unknown advisories."""
 
@@ -283,7 +286,42 @@ def build_pr_tables(
         for entry in unknown
     ]
 
-    return {
+    dependency_rows: List[List[str]] = []
+    if dependency_updates:
+        for item in dependency_updates:
+            package = item.get("package", "")
+            from_version = item.get("from_version", "")
+            to_version = item.get("to_version", "")
+            advisories = item.get("advisories") or []
+            if isinstance(advisories, list):
+                advisory_str = ", ".join(str(value) for value in advisories if value)
+            else:
+                advisory_str = str(advisories)
+            metadata = item.get("packagist") if isinstance(item.get("packagist"), dict) else {}
+            notes = resolve_release_notes(
+                package=package,
+                from_version=str(from_version),
+                to_version=str(to_version),
+                metadata=metadata,
+            )
+            fallback_url = item.get("packagist_url") if isinstance(item.get("packagist_url"), str) else ""
+            url = notes.url or fallback_url
+            highlight = notes.highlight or f"{package} {from_version} → {to_version}"
+            if url:
+                release_notes_cell = f"[{highlight}]({url})"
+            else:
+                release_notes_cell = highlight
+            dependency_rows.append(
+                [
+                    package,
+                    str(from_version),
+                    str(to_version),
+                    advisory_str,
+                    release_notes_cell,
+                ]
+            )
+
+    tables: Dict[str, str] = {
         "resolved": _render_table(
             ["Package", "Advisory", "From", "To", "Severity", "Notes"],
             resolved_rows,
@@ -297,6 +335,25 @@ def build_pr_tables(
             unknown_rows,
         ),
     }
+
+    tables["dependency_updates"] = _render_table(
+        ["Package", "From", "To", "Advisories", "Release Notes"],
+        dependency_rows,
+    )
+
+    return tables
+
+
+def build_sec_title(dependency_updates: Iterable[Dict[str, Any]]) -> Optional[str]:
+    entries: List[str] = []
+    for item in dependency_updates:
+        package = item.get("package")
+        to_version = item.get("to_version")
+        if package and to_version:
+            entries.append(f"{package} -> {to_version}")
+    if not entries:
+        return None
+    return "sec: " + ", ".join(entries)
 
 
 def render_run_section(
@@ -313,6 +370,8 @@ def render_run_section(
 
     lines: List[str] = [
         f"## Sentinel Run {run_id} ({ts})",
+        "",
+        tables.get("dependency_updates", ""),
         "",
         tables.get("resolved", ""),
         "",
@@ -400,24 +459,39 @@ def _infer_lists(data: Dict[str, Any]) -> Dict[str, List[Dict[str, str]]]:
     elif isinstance(data.get("unknown"), list):
         unknown = data.get("unknown", [])
 
+    dependency_updates = data.get("dependency_updates", [])
+
     return {
         "resolved": list(resolved or []),
         "skipped": list(skipped or []),
         "unknown": list(unknown or []),
+        "dependency_updates": list(dependency_updates or []),
     }
 
 
 def _cmd_tables(args: _TablesArgs) -> None:
     data = _load_json(args.input_path)
     lists = _infer_lists(data)
-    tables = build_pr_tables(lists["resolved"], lists["skipped"], lists["unknown"])
+    tables = build_pr_tables(
+        lists["resolved"],
+        lists["skipped"],
+        lists["unknown"],
+        lists.get("dependency_updates"),
+    )
+    dependency_updates = lists.get("dependency_updates", [])
+    expected_title = build_sec_title(dependency_updates) if dependency_updates else None
     print(json.dumps(tables))
 
 
 def _cmd_append(args: _AppendArgs) -> None:
     data = _load_json(args.input_path)
     lists = _infer_lists(data)
-    tables = build_pr_tables(lists["resolved"], lists["skipped"], lists["unknown"])
+    tables = build_pr_tables(
+        lists["resolved"],
+        lists["skipped"],
+        lists["unknown"],
+        lists.get("dependency_updates"),
+    )
 
     run_id = (
         str(data.get("run_id"))
@@ -458,7 +532,12 @@ def _cmd_append(args: _AppendArgs) -> None:
 def _cmd_update_pr(args: _UpdateArgs) -> None:
     data = _load_json(args.input_path)
     lists = _infer_lists(data)
-    tables = build_pr_tables(lists["resolved"], lists["skipped"], lists["unknown"])
+    tables = build_pr_tables(
+        lists["resolved"],
+        lists["skipped"],
+        lists["unknown"],
+        lists.get("dependency_updates"),
+    )
 
     run_id = (
         str(data.get("run_id"))
@@ -495,6 +574,18 @@ def _cmd_update_pr(args: _UpdateArgs) -> None:
         raise SystemExit(1)
 
     existing_body = pr.get("body") or ""
+    existing_title = pr.get("title") or ""
+
+    if expected_title and existing_title and existing_title.strip() != expected_title:
+        print(
+            f"::warning::Durable PR title '{existing_title}' does not match expected '{expected_title}'.",
+            file=sys.stderr,
+        )
+    elif expected_title and not existing_title:
+        print(
+            f"::notice::Setting durable PR title to '{expected_title}' is recommended.",
+            file=sys.stderr,
+        )
     new_body = append_run_section(existing_body, section)
 
     if new_body.strip() == existing_body.strip():

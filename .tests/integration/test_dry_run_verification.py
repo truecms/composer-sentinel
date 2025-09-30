@@ -39,6 +39,7 @@ def test_full_dry_run_path_updates_pr_and_automerge(tmp_path: Path) -> None:
         branch_candidates.append(legacy_candidate)
 
     production_branch = sentinel_payload.get("production_branch", "main")
+    pr_base = sentinel_payload.get("pr", {}).get("base", production_branch)
 
     automerge_request.write_text(
         json.dumps(
@@ -55,7 +56,7 @@ def test_full_dry_run_path_updates_pr_and_automerge(tmp_path: Path) -> None:
                 "branch_name": branch_name,
                 "branch_candidates": branch_candidates,
                 "production_branch": production_branch,
-                "target_branch": production_branch,
+                "pr_base": pr_base,
                 "git_actor": {
                     "username": "sentinel-bot",
                     "token_secret": "COMPOSER_SENTINEL_TOKEN",

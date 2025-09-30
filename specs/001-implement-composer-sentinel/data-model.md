@@ -22,7 +22,7 @@
 - **Purpose**: The long-lived branch and PR holding security updates.
 - **Fields**:
   - `branch_name` (string, prefix `deps/`)
-  - `base_branch` (string, typically `main` or production branch)
+  - `base_branch` (string, sourced from policy `pr.base` and defaulting to `production.branch`)
   - `head_sha` (git SHA)
   - `pr_number` (integer)
   - `run_history` (ordered list of SentinelRun references)
@@ -79,6 +79,9 @@
   - `filters.exclude_packages` (array<string>)
   - `filters.only_packages` (array<string>)
   - `pr.branch_prefix` (string)
+  - `pr.base` (string durable PR base branch; defaults to `production.branch` when omitted)
+  - `production.branch` (string mandatory production branch reference)
+  - `production.workflow_sync` (bool requiring scheduled sync workflow when `pr.base` diverges)
   - `git.actor.username` (string GitHub login with repository write access)
   - `git.actor.email` (string email used for commits)
   - `git.actor.token_secret` (string secret name providing PAT/App token for pushes; defaults to `COMPOSER_SENTINEL_TOKEN` when omitted)
@@ -113,6 +116,7 @@
 - **Relationships**:
   - Depends on `DurableSecurityPullRequest`
   - Reacts to `SentinelRun` outputs
+  - Merges into the policy-defined `pr.base` branch; divergence from `production.branch` requires the scheduled sync workflow to run successfully
 
 ## Entity: SelfUpdateTask
 - **Purpose**: Keeps consumer workflows pinned to approved major tag.
