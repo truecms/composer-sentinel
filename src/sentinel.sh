@@ -79,9 +79,11 @@ python3 - "${REQUEST}" <<'PY'
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Dict, Optional
 
 if len(sys.argv) < 2:
     print("::error::Missing request path for sentinel", file=sys.stderr)
@@ -97,28 +99,309 @@ except json.JSONDecodeError as exc:  # pragma: no cover - defensive
 repo = payload.get("repo", "unknown/repo")
 run_id = str(payload.get("run_id", "0"))
 production_branch = payload.get("production_branch", "main")
+production_workflow_sync = bool(payload.get("production_workflow_sync", False))
 composer_audit = payload.get("composer_audit", {})
 renovate_mode = payload.get("renovate_guard_mode", "off")
 renovate_signals = payload.get("renovate_signals", {})
 sync = payload.get("sync", {})
+policy_path_value = payload.get("policy_path")
+
+runtime_info: Dict[str, Any] = {}
+
+
+def minimal_yaml_load(text: str) -> Dict[str, Any]:
+    root: Dict[str, Any] = {}
+    stack: list[tuple[int, Dict[str, Any]]] = [(0, root)]
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        key, sep, value = stripped.partition(":")
+        if not sep:
+            continue
+        value = value.lstrip()
+        while stack and indent < stack[-1][0]:
+            stack.pop()
+        current = stack[-1][1]
+        if not value:
+            nested: Dict[str, Any] = {}
+            current[key] = nested
+            stack.append((indent + 2, nested))
+            continue
+        if (value.startswith('"') and value.endswith('"')) or (
+            value.startswith("'") and value.endswith("'")
+        ):
+            parsed: Any = value[1:-1]
+        else:
+            lowered = value.lower()
+            if lowered in {"true", "false"}:
+                parsed = lowered == "true"
+            else:
+                parsed = value
+        current[key] = parsed
+    return root
+
+
+def extract_runtime_from_policy(path: Path) -> Optional[str]:
+    if not path.exists():
+        return None
+    try:
+        import yaml  # type: ignore
+
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except ModuleNotFoundError:
+        data = minimal_yaml_load(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # pragma: no cover - defensive
+        print(
+            f"::warning::Failed to parse policy file {path}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    if not isinstance(data, dict):
+        return None
+    runtime_block = data.get("runtime")
+    if not isinstance(runtime_block, dict):
+        return None
+    php_block = runtime_block.get("php")
+    if not isinstance(php_block, dict):
+        return None
+    version = php_block.get("version")
+    if isinstance(version, (str, int, float)):
+        candidate = str(version).strip()
+        return candidate or None
+    return None
+
+
+def list_php_alternatives() -> list[str]:
+    try:
+        proc = subprocess.run(
+            ["update-alternatives", "--list", "php"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return []
+
+
+def install_php_runtime(version: str) -> bool:
+    match = re.search(r"(\d+)\.(\d+)", version)
+    if not match:
+        return False
+    major, minor = match.groups()
+    version_label = f"{major}.{minor}"
+    packages = [
+        f"php{version_label}-cli",
+        f"php{version_label}-zip",
+        f"php{version_label}-xml",
+        f"php{version_label}-curl",
+        f"php{version_label}-gd",
+        f"php{version_label}-mbstring",
+        f"php{version_label}-intl",
+    ]
+    try:
+        subprocess.run(["apt-get", "update"], check=True, capture_output=True, text=True)
+        subprocess.run(
+            ["apt-get", "install", "-y", "--no-install-recommends", *packages],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        alternative_path = Path(f"/usr/bin/php{version_label}")
+        if alternative_path.exists():
+            priority = int(major) * 10 + int(minor)
+            subprocess.run(
+                [
+                    "update-alternatives",
+                    "--install",
+                    "/usr/bin/php",
+                    "php",
+                    str(alternative_path),
+                    str(priority),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        return True
+    except subprocess.CalledProcessError as exc:
+        print(
+            "::warning::"
+            + f"Failed to install PHP runtime {version_label}: {exc.stderr.strip() if exc.stderr else exc}",
+            file=sys.stderr,
+        )
+    return False
+
+
+def select_php_binary(requirement: str, alternatives: list[str]) -> Optional[str]:
+    match = re.search(r"\d+\.\d+(?:\.\d+)?", requirement)
+    if not match:
+        return alternatives[0] if alternatives else None
+    version = match.group(0)
+    parts = version.split(".")
+    major = parts[0]
+    minor = parts[1] if len(parts) > 1 else "0"
+    patch = parts[2] if len(parts) > 2 else None
+    candidates = []
+    if patch:
+        candidates.append(f"/usr/bin/php{major}.{minor}.{patch}")
+    candidates.extend([
+        f"/usr/bin/php{major}.{minor}",
+        f"/usr/bin/php{major}{minor}",
+    ])
+    for candidate in candidates:
+        if Path(candidate).exists() or candidate in alternatives:
+            return candidate
+    for alternative in alternatives:
+        candidate = alternative.lower()
+        if f"php{major}.{minor}" in candidate or f"php{major}{minor}" in candidate:
+            return alternative
+        if f"{major}.{minor}" in candidate:
+            return alternative
+    return alternatives[0] if alternatives else None
+
+
+durable_pr_payload = payload.get("durable_pr", {})
+durable_pr_base = None
+if isinstance(durable_pr_payload, dict):
+    base_value = durable_pr_payload.get("base")
+    if isinstance(base_value, str) and base_value.strip():
+        durable_pr_base = base_value.strip()
+if not durable_pr_base:
+    fallback_base = payload.get("pr_base")
+    if isinstance(fallback_base, str) and fallback_base.strip():
+        durable_pr_base = fallback_base.strip()
+    else:
+        durable_pr_base = production_branch
+
+workspace_root = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+if production_workflow_sync and durable_pr_base != production_branch:
+    expected = workspace_root / ".github" / "workflows" / "sentinel-sync.yml"
+    if not expected.exists():
+        print(
+            "::error::Policy requires .github/workflows/sentinel-sync.yml when production.branch differs from pr.base",
+            file=sys.stderr,
+        )
+        sys.exit(67)
+
+requested_runtime = None
+runtime_payload = payload.get("runtime")
+if isinstance(runtime_payload, dict):
+    runtime_candidate = runtime_payload.get("php") or runtime_payload.get("requested")
+    if isinstance(runtime_candidate, (str, int, float)):
+        requested_runtime = str(runtime_candidate).strip()
+
+if not requested_runtime and isinstance(policy_path_value, str) and policy_path_value.strip():
+    requested_runtime = extract_runtime_from_policy(Path(policy_path_value.strip()))
+
+php_alternatives = list_php_alternatives()
+if requested_runtime:
+    runtime_info["requested"] = requested_runtime
+    desired_php = select_php_binary(requested_runtime, php_alternatives)
+    if not desired_php:
+        if install_php_runtime(requested_runtime):
+            php_alternatives = list_php_alternatives()
+            desired_php = select_php_binary(requested_runtime, php_alternatives)
+    if desired_php:
+        try:
+            subprocess.run(
+                ["update-alternatives", "--set", "php", desired_php],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            runtime_info["binary"] = desired_php
+            try:
+                version_proc = subprocess.run(
+                    ["php", "--version"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                first_line = (version_proc.stdout or "").strip().splitlines()[0]
+                match = re.search(r"PHP\s+(\d+\.\d+(?:\.\d+)?)", first_line)
+                runtime_info["php"] = match.group(1) if match else first_line
+            except subprocess.CalledProcessError:
+                runtime_info.setdefault("php", requested_runtime)
+        except subprocess.CalledProcessError as exc:
+            print(
+                f"::warning::Failed to switch PHP runtime to {desired_php}: {exc.stderr or exc}",
+                file=sys.stderr,
+            )
+    else:
+        runtime_info.setdefault("php", requested_runtime)
 
 suffix = repo.split("/")[-1]
-durable_pr_payload = payload.get("durable_pr", {})
+
 branch_name = durable_pr_payload.get("branch") or f"deps/{suffix}"
+
 pr_number = durable_pr_payload.get("number") or int(hashlib.sha256(run_id.encode()).hexdigest()[:6], 16) % 9000 + 100
 pr_url = durable_pr_payload.get("url")
+existing_title = durable_pr_payload.get("title") if isinstance(durable_pr_payload, dict) else None
+existing_pr_state = durable_pr_payload.get("status") if isinstance(durable_pr_payload, dict) else None
+skip_existing_pr = existing_pr_state in {"open", "existing", "skipped-existing-pr"}
 
-resolved_entries = [
-    {
-        "package": advisory.get("package", ""),
-        "advisory_id": advisory.get("advisory_id", ""),
-        "from_version": advisory.get("current_version", ""),
-        "to_version": advisory.get("target_version", ""),
-        "severity": advisory.get("severity", "unknown") or "unknown",
-        "rationale": "Updated via Composer Sentinel",
-    }
-    for advisory in composer_audit.get("advisories", [])
+resolved_entries = []
+dependency_updates = []
+for advisory in composer_audit.get("advisories", []):
+    package = advisory.get("package", "")
+    advisory_id = advisory.get("advisory_id", "")
+    from_version = advisory.get("current_version", "")
+    to_version = advisory.get("target_version", "")
+    severity = advisory.get("severity", "unknown") or "unknown"
+
+    resolved_entries.append(
+        {
+            "package": package,
+            "advisory_id": advisory_id,
+            "from_version": from_version,
+            "to_version": to_version,
+            "severity": severity,
+            "rationale": "Updated via Composer Sentinel",
+        }
+    )
+
+    packagist_meta = advisory.get("packagist")
+    packagist_url = None
+    if isinstance(packagist_meta, dict):
+        candidate_url = packagist_meta.get("url")
+        if isinstance(candidate_url, str) and candidate_url.strip():
+            packagist_url = candidate_url.strip()
+    if not packagist_url and package:
+        packagist_url = f"https://packagist.org/packages/{package}"
+
+    dependency_updates.append(
+        {
+            "package": package,
+            "from_version": from_version,
+            "to_version": to_version,
+            "advisories": [advisory_id] if advisory_id else [],
+            "severity": severity,
+            "packagist": packagist_meta if isinstance(packagist_meta, dict) else {},
+            "packagist_url": packagist_url,
+        }
+    )
+
+title_entries = [
+    f"{item['package']} -> {item['to_version']}"
+    for item in dependency_updates
+    if item.get("package") and item.get("to_version")
 ]
+if title_entries:
+    pr_title = "sec: " + ", ".join(title_entries)
+else:
+    pr_title = "sec: security posture"
+
+if existing_title and not existing_title.lower().startswith("sec:"):
+    warnings.append(
+        "Durable PR title does not follow the expected `sec:` prefix convention."
+    )
+
+if skip_existing_pr:
+    pr_title = existing_title or pr_title
+    dependency_updates = []
 
 skipped_entries = [
     {
@@ -227,7 +510,17 @@ status = "updated" if (resolved_entries or skipped_entries or unknown_entries) e
 status_override = None
 if isinstance(durable_pr_payload, dict):
     status_override = durable_pr_payload.get("status")
-if status_override:
+if skip_existing_pr:
+    resolved_entries = []
+    skipped_entries = []
+    unknown_entries = []
+    dependency_updates = []
+    annotations.append("Existing durable PR detected; skipping remediation run")
+    warnings.append(
+        "Existing durable PR remains open; Composer Sentinel skipped running to avoid duplicate updates."
+    )
+    status = "skipped-existing-pr"
+elif status_override:
     status = status_override
 
 issue_number = 0
@@ -251,6 +544,7 @@ if render_pr:
         resolved_entries,
         skipped_entries,
         unknown_entries,
+        dependency_updates,
     )
     pr_section = render_pr.render_run_section(
         run_id=run_id,
@@ -279,6 +573,11 @@ else:
             unknown_entries,
             lambda entry: f"{entry['advisory_id']} (recommended: {entry['recommended']})",
         ),
+        "dependency_updates": combine(
+            "Dependency updates",
+            dependency_updates,
+            lambda entry: f"{entry['package']} {entry.get('from_version', '')} → {entry.get('to_version', '')}",
+        ),
     }
     pr_section = None
 
@@ -286,17 +585,23 @@ response = {
     "pr": {
         "number": pr_number,
         "branch": branch_name,
+        "base": durable_pr_base,
         "status": status,
         "url": pr_url,
+        "title": pr_title,
     },
     "summary": summary,
     "unknown_severity": unknown_rollup,
     "warnings": warnings,
     "pr_tables": pr_tables,
+    "dependency_updates": dependency_updates,
 }
 
 if pr_section:
     response["pr_body_section"] = pr_section
+
+if runtime_info:
+    response["runtime"] = runtime_info
 
 print(json.dumps(response))
 PY

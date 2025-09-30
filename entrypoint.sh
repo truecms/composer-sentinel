@@ -68,7 +68,41 @@ DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_BRANCH_PREFIX = "deps/"
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 
-from render_pr import GitHubClient  # type: ignore
+from render_pr import GitHubClient, GitHubError  # type: ignore
+
+
+def _minimal_yaml_load(text: str) -> Dict[str, Any]:
+    root: Dict[str, Any] = {}
+    stack: List[Tuple[int, Dict[str, Any]]] = [(0, root)]
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        key, sep, value = stripped.partition(":")
+        if not sep:
+            continue
+        value = value.lstrip()
+        while stack and indent < stack[-1][0]:
+            stack.pop()
+        current = stack[-1][1]
+        if not value:
+            nested: Dict[str, Any] = {}
+            current[key] = nested
+            stack.append((indent + 2, nested))
+            continue
+        if (value.startswith('"') and value.endswith('"')) or (
+            value.startswith("'") and value.endswith("'")
+        ):
+            parsed: Any = value[1:-1]
+        else:
+            lowered = value.lower()
+            if lowered in {"true", "false"}:
+                parsed = lowered == "true"
+            else:
+                parsed = value
+        current[key] = parsed
+    return root
 
 
 def notice(message: str) -> None:
@@ -129,12 +163,15 @@ class Outcome:
     skipped: List[Dict]
     unknown: List[Dict]
     branch: str
+    pr_base: str
     pr_number: Optional[int]
     pr_url: Optional[str]
     pr_status: str
     sync_status: str
     composer_version: Optional[str]
+    runtime: Dict[str, Any]
     production_branch: str
+    production_workflow_sync: bool
     git_actor: Optional[str]
     git_actor_token_secret: Optional[str]
     git_actor_token_present: bool
@@ -235,6 +272,10 @@ def perform_run() -> Outcome:
             loaded = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 policy_data = loaded
+        except ModuleNotFoundError:
+            minimal = _minimal_yaml_load(policy_path.read_text(encoding="utf-8"))
+            if isinstance(minimal, dict):
+                policy_data = minimal
         except Exception as exc:  # pragma: no cover
             try:
                 proc = subprocess.run(
@@ -250,18 +291,29 @@ def perform_run() -> Outcome:
             except Exception:
                 warning(f"Failed to parse policy file {policy_path}: {exc}")
 
-    def extract_branch(data: Dict[str, Any]) -> Optional[str]:
+    def extract_pr_base(data: Dict[str, Any]) -> Optional[str]:
         pr_section = data.get("pr") if isinstance(data, dict) else None
         if isinstance(pr_section, dict):
             base = pr_section.get("base")
             if isinstance(base, str) and base.strip():
                 return base.strip()
-        merge_policy = data.get("merge_policy") if isinstance(data, dict) else None
-        if isinstance(merge_policy, dict):
-            target = merge_policy.get("target_branch")
-            if isinstance(target, str) and target.strip():
-                return target.strip()
         return None
+
+    def extract_production_branch(data: Dict[str, Any]) -> Optional[str]:
+        production_section = data.get("production") if isinstance(data, dict) else None
+        if isinstance(production_section, dict):
+            branch = production_section.get("branch")
+            if isinstance(branch, str) and branch.strip():
+                return branch.strip()
+        return None
+
+    def extract_workflow_sync(data: Dict[str, Any]) -> bool:
+        production_section = data.get("production") if isinstance(data, dict) else None
+        if isinstance(production_section, dict):
+            flag = production_section.get("workflow_sync")
+            if isinstance(flag, bool):
+                return flag
+        return False
 
     def extract_branch_prefix(data: Dict[str, Any]) -> Optional[str]:
         pr_section = data.get("pr") if isinstance(data, dict) else None
@@ -271,8 +323,25 @@ def perform_run() -> Outcome:
                 return prefix.strip()
         return None
 
+    def extract_runtime_php_version(data: Dict[str, Any]) -> Optional[str]:
+        runtime_block = data.get("runtime") if isinstance(data, dict) else None
+        if not isinstance(runtime_block, dict):
+            return None
+        php_block = runtime_block.get("php")
+        if not isinstance(php_block, dict):
+            return None
+        version = php_block.get("version")
+        if isinstance(version, (str, int, float)):
+            candidate = str(version).strip()
+            return candidate or None
+        return None
+
     primary_package_hint: Optional[str] = None
     branches_to_delete: List[str] = []
+    runtime_php_version = extract_runtime_php_version(policy_data)
+    runtime_info: Dict[str, Any] = {}
+    if runtime_php_version:
+        runtime_info["requested"] = runtime_php_version
 
     git_actor_username: Optional[str] = None
     git_actor_email: Optional[str] = None
@@ -315,11 +384,20 @@ def perform_run() -> Outcome:
                 f"Policy requests git actor token '{git_actor_token_secret}' but environment variable is unset"
             )
 
-    policy_branch = extract_branch(policy_data)
-    if policy_branch:
+    policy_pr_base = extract_pr_base(policy_data)
+    if policy_pr_base:
         notice(
-            f"Policy {policy_input} sets base branch '{policy_branch}'"
+            f"Policy {policy_input} sets durable PR base branch '{policy_pr_base}'"
         )
+
+    production_branch_policy = extract_production_branch(policy_data)
+    if production_branch_policy:
+        notice(f"Policy {policy_input} selects production branch '{production_branch_policy}'")
+
+    workflow_sync_policy = extract_workflow_sync(policy_data)
+    if workflow_sync_policy:
+        notice("Production workflow sync enforcement enabled by policy")
+
     branch_prefix = extract_branch_prefix(policy_data) or DEFAULT_BRANCH_PREFIX
     if branch_prefix:
         notice(f"Using durable branch prefix '{branch_prefix}'")
@@ -359,18 +437,35 @@ def perform_run() -> Outcome:
         input_branch
         and input_branch.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
     ):
-        notice(f"Action input base branch override '{input_branch}' detected")
+        notice(f"Action input production branch override '{input_branch}' detected")
 
     if input_branch and (
         input_branch.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
-        or not policy_branch
-        or policy_branch.lower() == DEFAULT_PRODUCTION_BRANCH.lower()
+        or not production_branch_policy
+        or production_branch_policy.lower() == DEFAULT_PRODUCTION_BRANCH.lower()
     ):
         production_branch = input_branch
-    elif policy_branch:
-        production_branch = policy_branch
+    elif production_branch_policy:
+        production_branch = production_branch_policy
     else:
         production_branch = DEFAULT_PRODUCTION_BRANCH
+
+    durable_base_branch = policy_pr_base or production_branch
+
+    if durable_base_branch != production_branch:
+        notice(
+            f"Durable PR base '{durable_base_branch}' differs from production branch '{production_branch}'"
+        )
+
+    if workflow_sync_policy and durable_base_branch != production_branch:
+        workflow_path = workspace / ".github" / "workflows" / "sentinel-sync.yml"
+        if not workflow_path.exists():
+            print(
+                "::error::Policy requires .github/workflows/sentinel-sync.yml when production.branch differs from pr.base",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise SystemExit(67)
 
     def sanitize_branch_component(value: str) -> str:
         return re.sub(r"[^A-Za-z0-9._-]", "_", value)
@@ -390,7 +485,55 @@ def perform_run() -> Outcome:
     composer_json = workspace / "composer.json"
     composer_lock = workspace / "composer.lock"
 
-    php_requirement = None
+    api_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
+    existing_pr_data: Optional[Dict[str, Any]] = None
+    if api_token:
+        head_ref = f"{owner}:{branch_name}"
+        client = GitHubClient(
+            token=api_token,
+            api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+        )
+        try:
+            response = client.request(
+                "GET",
+                f"/repos/{repo}/pulls",
+                params={"head": head_ref, "state": "open"},
+            )
+            pulls = response.data if isinstance(response.data, list) else []
+            if pulls:
+                existing_pr_data = pulls[0]
+                notice(
+                    f"Detected existing durable PR #{existing_pr_data.get('number')} ({head_ref}); skipping remediation run"
+                )
+        except GitHubError as exc:  # type: ignore[name-defined]
+            warning(f"Failed to query existing durable PRs: {exc}")
+
+    if existing_pr_data:
+        current_pr_number = existing_pr_data.get("number")
+        current_pr_url = existing_pr_data.get("html_url")
+        return Outcome(
+            resolved=[],
+            skipped=[],
+            unknown=[],
+            branch=branch_name,
+            pr_base=durable_base_branch,
+            pr_number=current_pr_number,
+            pr_url=current_pr_url,
+            pr_status="skipped-existing-pr",
+            sync_status="clean",
+            composer_version=None,
+            runtime=runtime_info,
+            production_branch=production_branch,
+            production_workflow_sync=workflow_sync_policy,
+            git_actor=git_actor_username,
+            git_actor_token_secret=git_actor_token_secret,
+            git_actor_token_present=bool(api_token),
+            allow_auto_merge=allow_auto_merge_policy,
+            force_auto_merge=force_auto_merge_policy,
+        )
+
+    php_requirement = runtime_php_version
+    php_requirement_source = "policy" if runtime_php_version else None
     composer_requirements: Dict[str, Any] = {}
     if composer_json.exists():
         try:
@@ -400,7 +543,10 @@ def perform_run() -> Outcome:
                 if isinstance(config, dict):
                     platform = config.get("platform") or {}
                     if isinstance(platform, dict):
-                        php_requirement = platform.get("php")
+                        candidate = platform.get("php")
+                        if candidate and not php_requirement:
+                            php_requirement = candidate
+                            php_requirement_source = "composer-config"
                 require_section = composer_data.get("require") or {}
                 if isinstance(require_section, dict):
                     composer_requirements = require_section
@@ -412,9 +558,17 @@ def perform_run() -> Outcome:
             lock_data = json.loads(composer_lock.read_text(encoding="utf-8"))
             platform = lock_data.get("platform") or {}
             if isinstance(platform, dict):
-                php_requirement = platform.get("php")
+                candidate = platform.get("php")
+                if candidate:
+                    php_requirement = candidate
+                    php_requirement_source = "composer-lock"
         except json.JSONDecodeError:
             pass
+
+    if php_requirement and "requested" not in runtime_info:
+        runtime_info["requested"] = str(php_requirement)
+    if php_requirement_source:
+        runtime_info["source"] = php_requirement_source
 
     def list_php_alternatives() -> List[str]:
         try:
@@ -430,7 +584,63 @@ def perform_run() -> Outcome:
 
     php_alternatives = list_php_alternatives()
 
+    def install_php_runtime(requirement: Optional[str]) -> bool:
+        if not requirement:
+            return False
+        match = re.search(r"(\d+)\.(\d+)", str(requirement))
+        if not match:
+            return False
+        major, minor = match.groups()
+        version_label = f"{major}.{minor}"
+        packages = [
+            f"php{version_label}-cli",
+            f"php{version_label}-zip",
+            f"php{version_label}-xml",
+            f"php{version_label}-curl",
+            f"php{version_label}-gd",
+            f"php{version_label}-mbstring",
+            f"php{version_label}-intl",
+        ]
+        notice(f"Attempting to install PHP {version_label} runtime")
+        try:
+            subprocess.run(
+                ["apt-get", "update"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                ["apt-get", "install", "-y", "--no-install-recommends", *packages],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            priority = int(major) * 10 + int(minor)
+            alternative_path = f"/usr/bin/php{version_label}"
+            if Path(alternative_path).exists():
+                subprocess.run(
+                    [
+                        "update-alternatives",
+                        "--install",
+                        "/usr/bin/php",
+                        "php",
+                        alternative_path,
+                        str(priority),
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            return True
+        except subprocess.CalledProcessError as exc:
+            warning(
+                "Failed to install requested PHP runtime "
+                + f"{version_label}: {exc.stderr.strip() if exc.stderr else exc}"
+            )
+        return False
+
     def select_php_binary(requirement: Optional[str]) -> Optional[str]:
+        nonlocal php_alternatives
         if requirement:
             match = re.search(r"\d+\.\d+(?:\.\d+)?", requirement)
             if match:
@@ -450,11 +660,22 @@ def perform_run() -> Outcome:
                     if candidate and (candidate in php_alternatives or Path(candidate).exists()):
                         return candidate
                 for alternative in php_alternatives:
-                    if re.search(fr"php{major}\.?(?:{minor})?", alternative):
+                    candidate = alternative.lower()
+                    if f"php{major}.{minor}" in candidate or f"php{major}{minor}" in candidate:
+                        return alternative
+                    if f"{major}.{minor}" in candidate:
                         return alternative
         return php_alternatives[0] if php_alternatives else None
 
     desired_php = select_php_binary(php_requirement)
+    skip_runtime_install = (os.environ.get("SENTINEL_SKIP_RUNTIME_INSTALL") or "").lower()
+    skip_install = skip_runtime_install in {"1", "true", "yes"}
+    if skip_install:
+        notice("Skipping PHP runtime installation per SENTINEL_SKIP_RUNTIME_INSTALL")
+    if not desired_php and php_requirement and not skip_install:
+        if install_php_runtime(php_requirement):
+            php_alternatives = list_php_alternatives()
+            desired_php = select_php_binary(php_requirement)
     if desired_php:
         try:
             subprocess.run(
@@ -464,11 +685,33 @@ def perform_run() -> Outcome:
                 text=True,
             )
             notice(f"Switched PHP runtime to {desired_php} for Composer operations")
+            runtime_info["binary"] = desired_php
+            try:
+                version_proc = subprocess.run(
+                    ["php", "--version"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                first_line = (version_proc.stdout or "").strip().splitlines()[0]
+                match = re.search(r"PHP\s+(\d+\.\d+(?:\.\d+)?)", first_line)
+                if match:
+                    runtime_info["php"] = match.group(1)
+                else:
+                    runtime_info["php"] = first_line
+            except subprocess.CalledProcessError as exc:
+                warning(
+                    f"Failed to determine active PHP version: {exc.stderr.strip() if exc.stderr else exc}"
+                )
         except subprocess.CalledProcessError as exc:
             warning(f"Failed to switch PHP binary to {desired_php}: {exc.stderr or exc}")
     else:
         if php_requirement:
             warning(f"Could not resolve PHP interpreter for requirement '{php_requirement}'")
+
+    if "php" not in runtime_info and php_requirement:
+        version_match = re.search(r"\d+\.\d+(?:\.\d+)?", str(php_requirement))
+        runtime_info["php"] = version_match.group(0) if version_match else str(php_requirement)
 
     if legacy_branch_candidate and (workspace / ".git").exists():
         legacy_remote = run(
@@ -904,7 +1147,7 @@ def perform_run() -> Outcome:
                     token=preferred_push_token,
                     api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
                 )
-                pr = ensure_pr(client, repo, owner, branch_name, production_branch)
+                pr = ensure_pr(client, repo, owner, branch_name, durable_base_branch)
                 pr_number = pr.get("number") if pr else None
                 pr_url = pr.get("html_url") if pr else None
                 for obsolete_branch in branches_to_delete:
@@ -958,12 +1201,15 @@ def perform_run() -> Outcome:
         skipped=skipped,
         unknown=unknown,
         branch=branch_name,
+        pr_base=durable_base_branch,
         pr_number=pr_number,
         pr_url=pr_url,
         pr_status=pr_status,
         sync_status=sync_status,
         composer_version=composer_version,
+        runtime=runtime_info,
         production_branch=production_branch,
+        production_workflow_sync=workflow_sync_policy,
         git_actor=git_actor_username,
         git_actor_token_secret=git_actor_token_secret,
         git_actor_token_present=actor_token_available,
@@ -988,6 +1234,8 @@ payload = {
     "run_id": os.environ.get("GITHUB_RUN_ID", "0"),
     "timestamp": datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat(),
     "production_branch": outcome.production_branch,
+    "production_workflow_sync": outcome.production_workflow_sync,
+    "pr_base": outcome.pr_base,
     "policy_path": str(policy_path),
     "policy_hash": policy_hash,
     "allow_self_update": (
@@ -1004,6 +1252,7 @@ payload = {
         "skipped": outcome.skipped,
         "unknown": outcome.unknown,
     },
+    "runtime": outcome.runtime,
     "sync": {"status": outcome.sync_status},
     "git_actor": {
         "username": outcome.git_actor,
@@ -1022,6 +1271,7 @@ payload = {
     "renovate_signals": {},
     "durable_pr": {
         "branch": outcome.branch,
+        "base": outcome.pr_base,
         "number": outcome.pr_number,
         "url": outcome.pr_url,
         "status": outcome.pr_status,
@@ -1049,6 +1299,39 @@ DEFAULT_BRANCH_COMPONENT = "composer-sentinel"
 DEFAULT_PRODUCTION_BRANCH = "main"
 
 
+def minimal_yaml_load(text: str) -> Dict[str, Any]:
+    root: Dict[str, Any] = {}
+    stack = [(0, root)]
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        key, sep, value = stripped.partition(":")
+        if not sep:
+            continue
+        value = value.lstrip()
+        while stack and indent < stack[-1][0]:
+            stack.pop()
+        current = stack[-1][1]
+        if not value:
+            nested: Dict[str, Any] = {}
+            current[key] = nested
+            stack.append((indent + 2, nested))
+            continue
+        if (value.startswith('"') and value.endswith('"')) or (
+            value.startswith("'") and value.endswith("'")):
+            parsed: Any = value[1:-1]
+        else:
+            lowered = value.lower()
+            if lowered in {"true", "false"}:
+                parsed = lowered == "true"
+            else:
+                parsed = value
+        current[key] = parsed
+    return root
+
+
 def load_policy(path: Path) -> Dict[str, Any]:
     if not path.exists():
         return {}
@@ -1059,25 +1342,34 @@ def load_policy(path: Path) -> Dict[str, Any]:
         if isinstance(loaded, dict):
             return loaded
         return {}
+    except ModuleNotFoundError:
+        return minimal_yaml_load(path.read_text(encoding="utf-8"))
     except Exception as exc:  # pragma: no cover
         print(
             f"::warning::Failed to parse policy file for automerge request: {exc}",
             file=sys.stderr,
         )
-        return {}
+        try:
+            return minimal_yaml_load(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
 
 
-def extract_branch(data: Dict[str, Any]) -> Optional[str]:
+def extract_pr_base(data: Dict[str, Any]) -> Optional[str]:
     pr_section = data.get("pr") if isinstance(data, dict) else None
     if isinstance(pr_section, dict):
         base = pr_section.get("base")
         if isinstance(base, str) and base.strip():
             return base.strip()
-    merge_policy = data.get("merge_policy") if isinstance(data, dict) else None
-    if isinstance(merge_policy, dict):
-        target = merge_policy.get("target_branch")
-        if isinstance(target, str) and target.strip():
-            return target.strip()
+    return None
+
+
+def extract_production_branch(data: Dict[str, Any]) -> Optional[str]:
+    production_section = data.get("production") if isinstance(data, dict) else None
+    if isinstance(production_section, dict):
+        branch = production_section.get("branch")
+        if isinstance(branch, str) and branch.strip():
+            return branch.strip()
     return None
 
 
@@ -1156,17 +1448,20 @@ input_branch_override = (
     or os.environ.get("INPUT_PRODUCTION-BRANCH")
     or ""
 ).strip()
-policy_branch = extract_branch(policy_data)
+policy_pr_base = extract_pr_base(policy_data)
+policy_production_branch = extract_production_branch(policy_data)
 
 if input_branch_override and (
-    not policy_branch
+    not policy_production_branch
     or input_branch_override.lower() != DEFAULT_PRODUCTION_BRANCH.lower()
 ):
     production_branch = input_branch_override
-elif policy_branch:
-    production_branch = policy_branch
+elif policy_production_branch:
+    production_branch = policy_production_branch
 else:
     production_branch = DEFAULT_PRODUCTION_BRANCH
+
+pr_base = policy_pr_base or production_branch
 
 branch_prefix = extract_branch_prefix(policy_data) or DEFAULT_BRANCH_PREFIX
 main_branch_component = sanitize_branch_component(DEFAULT_BRANCH_COMPONENT)
@@ -1213,11 +1508,7 @@ payload: Dict[str, Any] = {
     "branch_name": branch_name,
     "branch_candidates": branch_candidates,
     "production_branch": production_branch,
-    "target_branch": (
-        merge_policy_block.get("target_branch")
-        if isinstance(merge_policy_block, dict) and merge_policy_block.get("target_branch")
-        else production_branch
-    ),
+    "pr_base": pr_base,
     "merge_method": merge_method.lower(),
     "required_checks": required_checks,
     "checks_ok": not required_checks,
@@ -1250,6 +1541,7 @@ main() {
         create_sentinel_request "${req}"
         set -- --request "${req}" "$@"
       fi
+      "$(resolve_script "docker_auth")" login || true
       exec "$(resolve_script "sentinel")" "$@"
       ;;
     automerge)
@@ -1259,6 +1551,7 @@ main() {
         create_automerge_request "${req}"
         set -- --request "${req}" "$@"
       fi
+      "$(resolve_script "docker_auth")" login || true
       exec "$(resolve_script "automerge")" "$@"
       ;;
     *)

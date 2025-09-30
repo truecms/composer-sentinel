@@ -2,7 +2,8 @@
 
 setup_file() {
   export SENTINEL_FIXTURE="${BATS_TEST_DIRNAME}/fixtures/sentinel-request.json"
-  REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
+  export SENTINEL_SKIP_RUNTIME_INSTALL=1
+  export REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/../.." && pwd)"
   cd "${REPO_ROOT}"
 }
 
@@ -27,4 +28,46 @@ setup_file() {
 
   [ "$status" -ne 0 ]
   [[ "$output" == *"security-only"* ]]
+}
+
+@test "sentinel requires sync workflow when production branch diverges" {
+  tmp_request="${BATS_TEST_TMPDIR}/requires-sync.json"
+  workspace_dir="${BATS_TEST_TMPDIR}/workspace"
+  mkdir -p "${workspace_dir}"
+  policy_file="${BATS_TEST_TMPDIR}/policy.yml"
+  cat >"${policy_file}" <<'YAML'
+pr:
+  base: renovate
+production:
+  branch: main
+  workflow_sync: true
+runtime:
+  php:
+    version: "8.2"
+YAML
+  cat >"${tmp_request}" <<JSON
+{
+  "repo": "truecms/example",
+  "run_id": "321",
+  "policy_path": "${policy_file}",
+  "production_branch": "main",
+  "production_workflow_sync": true,
+  "pr_base": "renovate",
+  "durable_pr": {
+    "branch": "deps/composer-sentinel",
+    "base": "renovate"
+  },
+  "allow_self_update": false,
+  "renovate_guard_mode": "warn"
+}
+JSON
+
+  run env \
+    GITHUB_WORKSPACE="${workspace_dir}" \
+    INPUT_POLICY_PATH="${policy_file}" \
+    SENTINEL_SKIP_RUNTIME_INSTALL=1 \
+    ./entrypoint.sh sentinel --request "${tmp_request}" --output json
+
+  [ "$status" -eq 67 ]
+  [[ "$output" == *"requires .github/workflows/sentinel-sync.yml"* ]]
 }

@@ -90,6 +90,7 @@ SUCCESS_CHECK_CONCLUSIONS = {"success", "neutral", "skipped"}
 SUCCESS_STATUS_STATES = {"success"}
 SIMULATION_PENDING = "pending"
 SIMULATION_BLOCKED = "blocked"
+CONFLICT_LABEL = "composer-sentinel::merge-conflict"
 
 
 class GitHubError(Exception):
@@ -237,6 +238,27 @@ class GitHubAPI:
         _, data = self._request("PATCH", f"/pulls/{number}", data={"base": base})
         return data or {}
 
+    def list_issues(
+        self,
+        *,
+        state: str = "open",
+        labels: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        _, data = self._request(
+            "GET",
+            "/issues",
+            params={"state": state, "labels": labels},
+        )
+        return data if isinstance(data, list) else []
+
+    def create_issue(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        _, data = self._request("POST", "/issues", data=payload)
+        return data or {}
+
+    def update_issue(self, number: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+        _, data = self._request("PATCH", f"/issues/{number}", data=payload)
+        return data or {}
+
 
 def select_token(payload: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
     git_actor = payload.get("git_actor") if isinstance(payload, dict) else None
@@ -342,6 +364,59 @@ def evaluate_required_checks(
     return all_ok, summaries
 
 
+def ensure_conflict_issue(
+    api: GitHubAPI,
+    repo: str,
+    pr_number: int,
+    reason: str,
+    *,
+    test_mode: bool = False,
+) -> Optional[int]:
+    title = f"Composer Sentinel merge conflict for PR #{pr_number}"
+    body = (
+        f"Composer Sentinel cannot merge PR #{pr_number} in {repo} because {reason}.\n\n"
+        "Resolve the conflicts manually and rerun the workflow to retry automerge."
+    )
+
+    if test_mode:
+        log("notice", f"[test-mode] Would create/update conflict issue: {title}")
+        return None
+
+    try:
+        existing = api.list_issues(state="open", labels=CONFLICT_LABEL)
+    except GitHubError as exc:  # pragma: no cover - network errors are rare
+        log("warning", f"Failed to query existing conflict issues: {exc}")
+        existing = []
+
+    for issue in existing:
+        if issue.get("title") == title:
+            number = issue.get("number")
+            if number:
+                try:
+                    api.update_issue(
+                        int(number),
+                        {"body": body, "state": "open"},
+                    )
+                except GitHubError as exc:
+                    log("warning", f"Failed to update conflict issue #{number}: {exc}")
+                return int(number)
+
+    payload = {
+        "title": title,
+        "body": body,
+        "labels": [CONFLICT_LABEL],
+    }
+    try:
+        created = api.create_issue(payload)
+        number = created.get("number")
+        if number:
+            log("notice", f"Opened merge conflict issue #{number} ({title})")
+            return int(number)
+    except GitHubError as exc:  # pragma: no cover - network errors are rare
+        log("warning", f"Failed to create merge conflict issue: {exc}")
+    return None
+
+
 request_path = Path(sys.argv[1])
 simulate = sys.argv[2]
 
@@ -358,7 +433,7 @@ branch_prefix = payload.get("branch_prefix")
 branch_name = payload.get("branch_name")
 branch_candidates = normalise_string_list(payload.get("branch_candidates", []))
 production_branch = payload.get("production_branch")
-target_branch = payload.get("target_branch") or production_branch
+pr_base = payload.get("pr_base") or production_branch
 
 if not branch_candidates and branch_name:
     branch_candidates = [branch_name]
@@ -387,6 +462,22 @@ if test_mode:
     log("notice", f"Required checks: {required_checks or ['<none>']}")
     log("notice", f"Allow merge: {allow_merge} force: {force_merge}")
     endgroup()
+    if test_mode.lower() == "conflict":
+        reason = "Simulated merge conflict"
+        issue_number = ensure_conflict_issue(
+            GitHubAPI(repo, "dummy"),  # type: ignore[arg-type]
+            repo,
+            pr_number or 0,
+            reason,
+            test_mode=True,
+        )
+        print(json.dumps({
+            "result": "skipped",
+            "reason": reason,
+            "number": pr_number,
+            "conflict_issue": issue_number or 0,
+        }))
+        sys.exit(0)
     if required_checks and not checks_ok_flag:
         print(json.dumps({"result": "skipped", "reason": "Checks not satisfied in test mode."}))
         sys.exit(0)
@@ -413,7 +504,7 @@ group("Automerge Request Summary")
 log("notice", f"Repository: {repo}")
 log("notice", f"Merge method: {merge_method}")
 log("notice", f"Branch candidates: {branch_candidates or ['<unknown>']}")
-log("notice", f"Target branch: {target_branch or '<unspecified>'}")
+log("notice", f"Durable PR base: {pr_base or '<unspecified>'}")
 log("notice", f"Required checks: {required_checks or ['<none>']}")
 log("notice", f"Allow merge: {allow_merge} force: {force_merge}")
 if secret_name:
@@ -442,11 +533,11 @@ log("notice", f"Evaluating PR #{pr_number} ({html_url or 'no url'})")
 log("notice", f"Head ref '{head_ref}' @ {head_sha}")
 log("notice", f"Base ref '{base_ref}'")
 
-if target_branch and base_ref and target_branch != base_ref:
+if pr_base and base_ref and pr_base != base_ref:
     group("Re-target Pull Request")
-    log("notice", f"Updating PR base from {base_ref} to {target_branch}")
+    log("notice", f"Updating PR base from {base_ref} to {pr_base}")
     try:
-        api.update_pull_base(int(pr_number), target_branch)
+        api.update_pull_base(int(pr_number), pr_base)
         log("notice", "Retargeted pull request base branch")
     except GitHubError as exc:
         log("warning", f"Failed to retarget base branch: {exc}")
@@ -462,7 +553,21 @@ mergeable_flag = pr_data.get("mergeable")
 if mergeable_flag is False:
     reason = f"Pull request mergeable_state='{mergeable_state}'" if mergeable_state else "Pull request not mergeable"
     log("warning", reason)
-    print(json.dumps({"result": "skipped", "reason": reason, "number": pr_number}))
+    issue_number = ensure_conflict_issue(
+        api,
+        repo,
+        int(pr_number),
+        reason,
+        test_mode=bool(test_mode),
+    )
+    result_payload: Dict[str, Any] = {
+        "result": "skipped",
+        "reason": reason,
+        "number": pr_number,
+    }
+    if issue_number:
+        result_payload["conflict_issue"] = issue_number
+    print(json.dumps(result_payload))
     sys.exit(0)
 
 if isinstance(mergeable_state, str) and mergeable_state.lower() in {"blocked", "draft"}:

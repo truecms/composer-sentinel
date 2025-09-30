@@ -81,6 +81,26 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"Schema file not found: {schema_path}")
 
     policy = _load_yaml(policy_path)
+
+    runtime_block = policy.get("runtime") if isinstance(policy, dict) else None
+    php_block = runtime_block.get("php") if isinstance(runtime_block, dict) else None
+    version_value = php_block.get("version") if isinstance(php_block, dict) else None
+    if not isinstance(version_value, (str, int, float)) or not str(version_value).strip():
+        print(
+            "::error::Policy validation error at runtime/php/version: runtime.php.version is required",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    production_block = policy.get("production") if isinstance(policy, dict) else None
+    branch_value = production_block.get("branch") if isinstance(production_block, dict) else None
+    if not isinstance(branch_value, str) or not branch_value.strip():
+        print(
+            "::error::Policy validation error at production/branch: production.branch is required",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
     schema = _load_schema(schema_path)
     _validate(schema, policy)
 
