@@ -12,7 +12,6 @@ RUN apt-get update \
         gnupg \
         jq \
         lsb-release \
-        software-properties-common \
         unzip \
     && echo "deb https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/sury-php.list \
     && curl -sSL https://packages.sury.org/php/apt.gpg | gpg --dearmor -o /etc/apt/trusted.gpg.d/sury-php.gpg \
