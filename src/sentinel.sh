@@ -226,10 +226,15 @@ def install_php_runtime(version: str) -> bool:
                 text=True,
             )
         return True
-    except subprocess.CalledProcessError as exc:
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        detail = (
+            exc.stderr.strip()
+            if isinstance(exc, subprocess.CalledProcessError) and exc.stderr
+            else str(exc)
+        )
         print(
             "::warning::"
-            + f"Failed to install PHP runtime {version_label}: {exc.stderr.strip() if exc.stderr else exc}",
+            + f"Failed to install PHP runtime {version_label}: {detail}",
             file=sys.stderr,
         )
     return False
