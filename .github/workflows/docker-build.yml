@@ -30,8 +30,7 @@ jobs:
             -e SENTINEL_SKIP_RUNTIME_INSTALL=1 \
             -v "$PWD":/workspace \
             composer-sentinel:ci \
-            /entrypoint.sh sentinel --request .tests/contract/fixtures/sentinel-request.json --output json \
+            sentinel --request .tests/contract/fixtures/sentinel-request.json --output json \
             | tail -n 1 | tee /tmp/sentinel.json
           jq -e '.summary.resolved | type == "array"' /tmp/sentinel.json >/dev/null
           jq -e '.warnings | type == "array"' /tmp/sentinel.json >/dev/null
-
