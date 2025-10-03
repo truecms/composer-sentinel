@@ -20,7 +20,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest jsonschema pyyaml
+          pip install pytest jsonschema pyyaml yamllint
 
       - name: Install test tooling
         run: |
@@ -35,6 +35,9 @@ jobs:
 
       - name: Run contract tests
         run: bats .tests/contract
+
+      - name: Lint YAML workflows
+        run: yamllint .github/workflows
 
       - name: Run performance guardrail
         run: bash .tests/perf/test_large_lockfile.sh
