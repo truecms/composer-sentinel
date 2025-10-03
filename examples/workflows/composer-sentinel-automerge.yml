@@ -1,0 +1,33 @@
+name: Composer Sentinel Automerge
+
+on:
+  schedule:
+    - cron: "0 20 * * MON"  # 06:00 AEST Tuesday
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+
+      - name: Checkout Composer Sentinel action
+        uses: actions/checkout@v4
+        with:
+          repository: truecms/composer-sentinel
+          ref: v1
+          path: ./.github/actions/composer-sentinel
+          token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+
+      - name: Run Composer Sentinel automerge entrypoint
+        uses: ./.github/actions/composer-sentinel/actions/automerge
+        env:
+          COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}

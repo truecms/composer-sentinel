@@ -1,0 +1,34 @@
+name: Composer Sentinel Sync
+
+on:
+  schedule:
+    - cron: "13 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-base:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout Composer Sentinel action
+        uses: actions/checkout@v4
+        with:
+          repository: truecms/composer-sentinel
+          ref: v1
+          path: ./.github/actions/composer-sentinel
+          token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+
+      - name: Fast-forward pr.base from production.branch
+        uses: ./.github/actions/composer-sentinel/actions/sync
+        with:
+          policy-path: .github/composer-sentinel.yml
+        env:
+          COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}

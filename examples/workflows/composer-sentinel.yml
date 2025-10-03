@@ -1,0 +1,36 @@
+name: Composer Sentinel
+
+on:
+  schedule:
+    - cron: "0 19 * * MON"  # 05:00 AEST Tuesday
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sentinel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+
+      - name: Checkout Composer Sentinel action
+        uses: actions/checkout@v4
+        with:
+          repository: truecms/composer-sentinel
+          ref: v1
+          path: ./.github/actions/composer-sentinel
+          token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+
+      - name: Run Composer Sentinel
+        uses: ./.github/actions/composer-sentinel/actions/sentinel
+        with:
+          policy-path: .github/composer-sentinel.yml
+        env:
+          COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
