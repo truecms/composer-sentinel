@@ -67,6 +67,7 @@ Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` a
 - Documentation templates (PR body, issue body, policy comments) that remain self-explanatory and align with the current schema.
 - Composer version checks that enforce Composer ≥ 2.8.0 before attempting updates.
 - Container registry authentication that uses GitHub Actions secrets/variables (never policy files) so both Source and Target repositories can log into Docker registries before pulling Sentinel images, preventing anonymous rate limits.
+- GitHub Actions workflows MUST invoke version-controlled scripts rather than embedding inline shell, Python, or JavaScript snippets. Add reusable automation to the repository and call the script from the workflow step.
 
 ## Development Workflow & Quality Gates
 

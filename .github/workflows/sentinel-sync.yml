@@ -20,53 +20,7 @@ jobs:
 
       - name: Determine production and durable base branches
         id: policy
-        run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-
-          policy_path = Path('.github/composer-sentinel.yml')
-          if not policy_path.exists():
-              raise SystemExit('Policy file .github/composer-sentinel.yml not found')
-
-          text = policy_path.read_text(encoding='utf-8')
-          stack = [(0, {})]
-          for raw_line in text.splitlines():
-              stripped = raw_line.strip()
-              if not stripped or stripped.startswith('#'):
-                  continue
-              indent = len(raw_line) - len(raw_line.lstrip(' '))
-              key, sep, value = stripped.partition(':')
-              if not sep:
-                  continue
-              value = value.lstrip()
-              while stack and indent < stack[-1][0]:
-                  stack.pop()
-              current = stack[-1][1]
-              if not value:
-                  nested = {}
-                  current[key] = nested
-                  stack.append((indent + 2, nested))
-                  continue
-              if (value.startswith('"') and value.endswith('"')) or (
-                  value.startswith("'") and value.endswith("'")
-              ):
-                  parsed = value[1:-1]
-              else:
-                  lowered = value.lower()
-                  if lowered in {'true', 'false'}:
-                      parsed = lowered == 'true'
-                  else:
-                      parsed = value
-              current[key] = parsed
-
-          policy = stack[0][1]
-          production_branch = policy.get('production', {}).get('branch', 'main')
-          base_branch = policy.get('pr', {}).get('base') or production_branch
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as fh:
-              fh.write(f"production={production_branch}\n")
-              fh.write(f"base={base_branch}\n")
-          PY
+        run: python3 src/sentinel_sync.py
 
       - name: Skip when durable base already tracks production
         if: ${{ steps.policy.outputs.base == steps.policy.outputs.production }}
