@@ -1,16 +1,15 @@
 <!--
 Sync Impact Report
-Version change: 1.0.0 → 1.1.0
+Version change: 1.1.0 → 1.2.0
 Modified principles (old → new):
-- Operational Constraints: Clarified Docker registry authentication expectations.
-Added sections:
-- Terminology (Source Repository vs Target Repository definitions)
+- Development Workflow & Quality Gates: Added mandatory CHANGELOG update policy.
+Added sections: None
 Removed sections: None
 Templates requiring updates:
 - ✅ .specify/templates/plan-template.md
 - ✅ .specify/templates/spec-template.md
 - ✅ .specify/templates/tasks-template.md
-Follow-up TODOs: None
+Follow-up TODOs: Ensure templates remind contributors to update CHANGELOG entries.
 -->
 # Composer Sentinel Constitution
 
@@ -77,6 +76,7 @@ Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` a
 - Tests generated from `/specs/[feature]/plan.md` and `/specs/[feature]/contracts/` MUST be written and allowed to fail before implementation (strict TDD).
 - Task plans MUST schedule updates to `.github/composer-sentinel.yml`, PR templates, and issue templates whenever behaviors change.
 - Any change that affects automation outputs MUST include updated fixtures or golden files demonstrating the new behavior.
+- `CHANGELOG.md` MUST receive a new semantically versioned entry (newest first, starting at 1.0.0 and incrementing with every completed feature or change) for every merged implementation; contributors MUST update it as part of the feature completion workflow.
 
 ## Governance
 
@@ -90,4 +90,4 @@ Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` a
 5. All dependent templates and runtime guidance MUST be updated within the same PR as the constitution change.
 6. Never change `docs/composer-sentinel-spec-v3.md` file unless explicitly asked by the user.
 
-**Version**: 1.1.0 | **Ratified**: 2025-09-27 | **Last Amended**: 2025-09-28
+**Version**: 1.2.0 | **Ratified**: 2025-09-27 | **Last Amended**: 2025-10-03

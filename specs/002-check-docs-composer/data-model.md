@@ -12,7 +12,7 @@
   - `filters.only_packages[]` – optional allow-list.  
   - `pr.*` – branch prefix, durable base branch, title, labels, draft flag, reviewers.  
   - `production.branch` – canonical production branch used for rebases.  
-  - `production.workflow_sync` – boolean requiring the scheduled `.github/workflows/sentinel-sync.yml` guard when `pr.base` diverges.  
+  - `production.workflow_sync` – boolean requiring the scheduled sync workflow (copy `examples/workflows/composer-sentinel-sync.yml` into `.github/workflows/sentinel-sync.yml`) when `pr.base` diverges.  
   - `merge_policy.*` – auto-merge enablement, method.  
   - `self_update.*` – optional workflow self-update settings.  
   - `unknown_severity.*` – consolidated issue metadata and consolidation flag.  
