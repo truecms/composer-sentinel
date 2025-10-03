@@ -123,10 +123,12 @@ Refer to `schemas/policy.schema.json` for the exhaustive list of fields. When `p
 
 ## Using Sentinel in Another Repository (Target Repository)
 1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).
-2. **Reference by branch/commit** – while testing, pin to the feature branch or commit SHA:
+2. **Reference by tag** – use the moving `v1` tag for consumers; pin to a branch or commit SHA when testing changes:
    ```yaml
+   uses: truecms/composer-sentinel/actions/sentinel@v1
+   # or pin to a branch while testing
    uses: truecms/composer-sentinel/actions/sentinel@001-implement-composer-sentinel
-   # or
+   # or pin to an immutable commit
    uses: truecms/composer-sentinel/actions/sentinel@<commit-sha>
    ```
 3. **Create workflows in the consumer repo**:
@@ -160,7 +162,7 @@ jobs:
           token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 
       - name: Run Composer Sentinel
-        uses: truecms/composer-sentinel/actions/sentinel@001-implement-composer-sentinel
+        uses: truecms/composer-sentinel/actions/sentinel@v1
         with:
           policy-path: .github/composer-sentinel.yml
         env:
@@ -196,7 +198,7 @@ jobs:
           token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 
       - name: Run automerge entrypoint
-        uses: truecms/composer-sentinel/actions/automerge@001-implement-composer-sentinel
+        uses: truecms/composer-sentinel/actions/automerge@v1
         env:
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}

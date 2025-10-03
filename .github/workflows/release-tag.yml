@@ -1,0 +1,94 @@
+name: Tag Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tag-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_MAJOR: ${{ vars.RELEASE_MAJOR || '1' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare next tag
+        id: prep
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git fetch --tags --force
+
+          release_major=${RELEASE_MAJOR:-1}
+
+          existing_tags=$(git tag --points-at HEAD | grep -E "^v${release_major}\\.[0-9]+\\.[0-9]+$" || true)
+          if [[ -n "$existing_tags" ]]; then
+            echo "HEAD already has semantic version tags: $existing_tags"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          latest=$(git tag -l "v${release_major}.*.*" --sort=-v:refname | head -n1)
+          if [[ -z "$latest" ]]; then
+            minor=0
+            patch=0
+          else
+            version_no_prefix=${latest#v}
+            IFS='.' read -r major minor patch <<< "$version_no_prefix"
+            if [[ -z "$major" || -z "$minor" || -z "$patch" ]]; then
+              echo "Unable to parse latest version tag '$latest'" >&2
+              exit 1
+            fi
+            if [[ "$major" != "$release_major" ]]; then
+              echo "Latest tag '$latest' does not match requested major v${release_major}" >&2
+              exit 1
+            fi
+            patch=$((patch + 1))
+          fi
+
+          next="v${release_major}.${minor}.${patch}"
+
+          major_tag="v${release_major}"
+
+          echo "next_tag=$next" >> "$GITHUB_OUTPUT"
+          echo "major_tag=$major_tag" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Create release and major tags
+        if: steps.prep.outputs.skip != 'true'
+        env:
+          NEXT_TAG: ${{ steps.prep.outputs.next_tag }}
+          MAJOR_TAG: ${{ steps.prep.outputs.major_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+
+          git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG"
+          git push origin "$NEXT_TAG"
+
+          git tag -fa "$MAJOR_TAG" -m "Update $MAJOR_TAG to $NEXT_TAG"
+          git push --force origin "refs/tags/$MAJOR_TAG:refs/tags/$MAJOR_TAG"
+
+      - name: Output summary
+        if: steps.prep.outputs.skip != 'true'
+        env:
+          NEXT_TAG: ${{ steps.prep.outputs.next_tag }}
+          MAJOR_TAG: ${{ steps.prep.outputs.major_tag }}
+        run: |
+          echo "Published $NEXT_TAG and moved $MAJOR_TAG"
