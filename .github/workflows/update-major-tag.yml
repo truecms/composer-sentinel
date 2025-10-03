@@ -42,7 +42,8 @@ jobs:
 
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git fetch --tags
+          # Ensure the local tags mirror the remote state so we can safely retag
+          git fetch --tags --force --prune
 
           target_commit="$(git rev-list -n 1 "$VERSION")"
           if [[ -z "$target_commit" ]]; then
@@ -51,4 +52,7 @@ jobs:
           fi
 
           git tag -fa "$MAJOR" "$target_commit" -m "Update $MAJOR to $VERSION"
-          git push --force origin "refs/tags/$MAJOR:refs/tags/$MAJOR"
+
+          # Remove the remote tag first to avoid race conditions with force-with-lease semantics
+          git push origin ":refs/tags/$MAJOR" || true
+          git push origin "refs/tags/$MAJOR:refs/tags/$MAJOR"
