@@ -447,24 +447,26 @@ except ModuleNotFoundError:
 sync_status = sync.get("status", "clean")
 warnings = []
 
+base_branch_label = durable_pr_base or production_branch
+
 if sync_status == "conflict":
     annotations = [
-        f"Rebase from {production_branch} blocked by conflicts",
+        f"Rebase from {base_branch_label} blocked by conflicts",
         "Manual rebase required before rerunning Composer Sentinel",
     ]
     warnings.append(
-        "Merge conflicts detected while rebasing from production; resolve conflicts on the durable security branch and rerun Sentinel."
+        f"Merge conflicts detected while rebasing from {base_branch_label}; resolve conflicts on the durable security branch and rerun Sentinel."
     )
     resolved_entries = []
     skipped_entries = []
     unknown_entries = []
 elif sync_status == "fast-forward":
     annotations = [
-        f"Rebase from {production_branch} completed",
-        "Branch fast-forwarded to latest production commit",
+        f"Rebase from {base_branch_label} completed",
+        f"Branch fast-forwarded to latest {base_branch_label} commit",
     ]
 else:
-    annotations = [f"Rebase from {production_branch} completed"]
+    annotations = [f"Rebase from {base_branch_label} completed"]
 
 if skipped_entries:
     annotations.append("Policy exclusions documented in summary and PR body")

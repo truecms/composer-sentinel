@@ -179,20 +179,42 @@ class Outcome:
     force_auto_merge: bool
 
 
-def ensure_branch(workspace: Path, branch_name: str, production_branch: str) -> str:
+def ensure_branch(
+    workspace: Path,
+    branch_name: str,
+    base_branch: str,
+    production_branch: str,
+) -> str:
     sync_status = "clean"
-    run(["git", "fetch", "origin", production_branch], cwd=workspace, check=True)
-    existing = run(["git", "ls-remote", "--heads", "origin", branch_name], cwd=workspace, capture_output=True)
+    run(["git", "fetch", "origin", base_branch], cwd=workspace, check=True)
+    if base_branch != production_branch:
+        run(["git", "fetch", "origin", production_branch], cwd=workspace, check=True)
+    existing = run(
+        ["git", "ls-remote", "--heads", "origin", branch_name],
+        cwd=workspace,
+        capture_output=True,
+    )
     if existing.stdout.strip():
         run(["git", "fetch", "origin", branch_name], cwd=workspace, check=True)
-        run(["git", "checkout", "-B", branch_name, f"origin/{branch_name}"], cwd=workspace, check=True)
-        rebased = run(["git", "rebase", f"origin/{production_branch}"], cwd=workspace)
+        run(
+            ["git", "checkout", "-B", branch_name, f"origin/{branch_name}"],
+            cwd=workspace,
+            check=True,
+        )
+        rebase_target = f"origin/{base_branch}"
+        rebased = run(["git", "rebase", rebase_target], cwd=workspace)
         if rebased.returncode != 0:
-            warning("Rebase encountered conflicts; aborting rebase and marking conflict status")
+            warning(
+                "Rebase encountered conflicts; aborting rebase and marking conflict status"
+            )
             run(["git", "rebase", "--abort"], cwd=workspace)
             sync_status = "conflict"
     else:
-        run(["git", "checkout", "-B", branch_name, f"origin/{production_branch}"], cwd=workspace, check=True)
+        run(
+            ["git", "checkout", "-B", branch_name, f"origin/{base_branch}"],
+            cwd=workspace,
+            check=True,
+        )
     return sync_status
 
 
@@ -490,7 +512,7 @@ def perform_run() -> Outcome:
         if candidate != branch_name:
             legacy_branch_candidate = candidate
 
-    notice(f"Using base branch '{production_branch}' for durable PR operations")
+    notice(f"Using base branch '{durable_base_branch}' for durable PR operations")
 
     composer_json = workspace / "composer.json"
     composer_lock = workspace / "composer.lock"
@@ -744,7 +766,12 @@ def perform_run() -> Outcome:
         warning("Workspace is not a git repository; skipping durable branch operations")
         sync_status = "detached"
     else:
-        sync_status = ensure_branch(workspace, branch_name, production_branch)
+        sync_status = ensure_branch(
+            workspace,
+            branch_name,
+            durable_base_branch,
+            production_branch,
+        )
 
     if composer_json.exists():
         notice(f"composer.json located at {composer_json}")
