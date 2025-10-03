@@ -1,0 +1,36 @@
+name: Dockerfile Build
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build action Docker image
+        run: docker build -t composer-sentinel:ci .
+
+      - name: Install jq for smoke assertions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq
+
+      - name: Smoke-test entrypoint (sentinel JSON contract)
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e GITHUB_TOKEN=dummy \
+            -e SENTINEL_SKIP_RUNTIME_INSTALL=1 \
+            -v "$PWD":/workspace \
+            composer-sentinel:ci \
+            sentinel --request .tests/contract/fixtures/sentinel-request.json --output json \
+            | tail -n 1 | tee /tmp/sentinel.json
+          jq -e '.summary.resolved | type == "array"' /tmp/sentinel.json >/dev/null
+          jq -e '.warnings | type == "array"' /tmp/sentinel.json >/dev/null
