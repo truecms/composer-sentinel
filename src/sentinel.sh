@@ -174,6 +174,184 @@ def extract_runtime_from_policy(path: Path) -> Optional[str]:
     return None
 
 
+def escape_summary_cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    text = text.replace("\r", " ").replace("\n", " ").strip()
+    return text.replace("|", "\\|")
+
+
+def format_severity(value: Any) -> str:
+    if not isinstance(value, str):
+        return "Unknown"
+    cleaned = value.strip()
+    if not cleaned:
+        return "Unknown"
+    normalized = cleaned.replace("_", " ").replace("-", " ")
+    return normalized.title()
+
+
+def write_step_summary(response: Dict[str, Any]) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+
+    pr_info = response.get("pr") or {}
+    summary_block = response.get("summary") or {}
+
+    resolved_entries = summary_block.get("resolved") or []
+    skipped_entries = summary_block.get("skipped") or []
+    dependency_updates = response.get("dependency_updates") or []
+    unknown_rollup = response.get("unknown_severity") or {}
+    unknown_items = unknown_rollup.get("items") or []
+    warnings = response.get("warnings") or []
+
+    pr_status_raw = str(pr_info.get("status") or "unknown")
+    pr_status_display = pr_status_raw.replace("-", " ").strip() or "unknown"
+    pr_url = pr_info.get("url")
+    pr_number = pr_info.get("number")
+    pr_title = pr_info.get("title") or "Durable PR"
+
+    updates_detected = bool(resolved_entries or dependency_updates)
+    if pr_status_raw == "skipped-existing-pr":
+        updates_value = "Skipped (existing durable PR)"
+    elif updates_detected:
+        breakdown: list[str] = []
+        if resolved_entries:
+            count = len(resolved_entries)
+            breakdown.append(f"{count} advisory{'ies' if count != 1 else ''}")
+        if dependency_updates:
+            count = len(dependency_updates)
+            breakdown.append(f"{count} package{'s' if count != 1 else ''}")
+        updates_value = "Yes" + (f" ({', '.join(breakdown)})" if breakdown else "")
+    else:
+        updates_value = "No"
+
+    if pr_url:
+        if pr_number:
+            label = f"#{pr_number}"
+        else:
+            label = pr_title
+        pr_value = f"[{label}]({pr_url}) — {pr_status_display}"
+    else:
+        pr_value = pr_status_display.capitalize()
+
+    overview_rows: list[tuple[str, str]] = [
+        ("Updates detected", updates_value),
+        ("Durable PR", pr_value),
+    ]
+
+    if skipped_entries:
+        count = len(skipped_entries)
+        overview_rows.append(
+            ("Policy exclusions", f"{count} advisory{'ies' if count != 1 else ''}")
+        )
+    if unknown_items:
+        count = len(unknown_items)
+        detail = f"{count} advisory{'ies' if count != 1 else ''}"
+        issue_number = unknown_rollup.get("issue_number")
+        if issue_number:
+            detail += f" (escalation #{issue_number})"
+        overview_rows.append(("Unknown severity", detail))
+    if warnings:
+        overview_rows.append(("Warnings", "; ".join(warnings)))
+
+    summary_lines: list[str] = []
+
+    def build_overview_table(rows: list[tuple[str, str]]) -> str:
+        table_lines: list[str] = ["| Item | Details |\n", "| --- | --- |\n"]
+        for key, value in rows:
+            cell_value = value if value else "n/a"
+            table_lines.append(
+                f"| {escape_summary_cell(key)} | {escape_summary_cell(cell_value)} |\n"
+            )
+        return "".join(table_lines)
+
+    summary_lines.append("## Composer Sentinel Summary\n\n")
+    summary_lines.append(build_overview_table(overview_rows))
+    summary_lines.append("\n")
+
+    if pr_status_raw == "skipped-existing-pr":
+        summary_lines.append(
+            "Composer Sentinel detected an existing durable pull request and did not apply new changes in this run.\n\n"
+        )
+    elif resolved_entries:
+        summary_lines.append(
+            "Composer Sentinel applied the following security updates.\n\n"
+        )
+    elif updates_detected:
+        summary_lines.append(
+            "Composer Sentinel detected dependency changes, but no remediation was applied in this run.\n\n"
+        )
+    else:
+        summary_lines.append(
+            "Composer Sentinel did not detect any security advisories requiring remediation during this run.\n\n"
+        )
+
+    update_lookup: Dict[str, Dict[str, Any]] = {}
+    for update in dependency_updates:
+        package_name = update.get("package")
+        if isinstance(package_name, str) and package_name:
+            update_lookup[package_name] = update
+
+    if resolved_entries:
+        summary_lines.append("### Remediation Details\n\n")
+        summary_lines.append("| Package | Advisory | From | To | Severity |\n")
+        summary_lines.append("| --- | --- | --- | --- | --- |\n")
+        for entry in resolved_entries:
+            package_name = entry.get("package")
+            package_display = package_name if package_name else "n/a"
+            package_meta = (
+                update_lookup.get(package_name) if isinstance(package_name, str) else None
+            )
+            if package_meta:
+                link = package_meta.get("packagist_url")
+                if isinstance(link, str) and link.strip():
+                    trimmed = link.strip()
+                    package_display = f"[{package_display}]({trimmed})"
+            summary_lines.append(
+                "| "
+                + escape_summary_cell(package_display)
+                + " | "
+                + escape_summary_cell(entry.get("advisory_id") or "n/a")
+                + " | "
+                + escape_summary_cell(entry.get("from_version") or "n/a")
+                + " | "
+                + escape_summary_cell(entry.get("to_version") or "n/a")
+                + " | "
+                + escape_summary_cell(format_severity(entry.get("severity")))
+                + " |\n"
+            )
+        summary_lines.append("\n")
+
+    notes: list[str] = []
+    if skipped_entries:
+        count = len(skipped_entries)
+        notes.append(
+            f"{count} advisory{'ies' if count != 1 else ''} skipped per policy settings."
+        )
+    if unknown_items:
+        count = len(unknown_items)
+        note = f"{count} advisory{'ies' if count != 1 else ''} require manual review"
+        issue_number = unknown_rollup.get("issue_number")
+        if issue_number:
+            note += f" (escalation #{issue_number})"
+        notes.append(note + ".")
+    for warning in warnings:
+        notes.append(warning)
+
+    if notes:
+        summary_lines.append("### Notes\n\n")
+        for note in notes:
+            summary_lines.append(f"- {note}\n")
+        summary_lines.append("\n")
+
+    try:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.writelines(summary_lines)
+    except OSError as exc:
+        print(f"::warning::Failed to write GitHub summary: {exc}", file=sys.stderr)
+
+
 def list_php_alternatives() -> list[str]:
     try:
         proc = subprocess.run(
@@ -614,6 +792,11 @@ if pr_section:
 
 if runtime_info:
     response["runtime"] = runtime_info
+
+try:
+    write_step_summary(response)
+except Exception as exc:  # pragma: no cover - safety
+    print(f"::warning::Failed to write run summary: {exc}", file=sys.stderr)
 
 print(json.dumps(response))
 PY
