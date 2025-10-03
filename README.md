@@ -239,7 +239,7 @@ When `self_update.enabled: true`, Sentinel emits tasks for `src/self_update.py` 
 
 ## Releasing & Versioning
 1. Run the full test suite and publish a release branch.
-2. Tag the Docker image with a semantic version (e.g. `v1.0.0`) and push the tag.
+2. Inspect remote tags (`git ls-remote --tags origin`) and choose the next available semantic version before creating it locally. Tag the Docker image with that version (e.g. `v1.0.2`) and push the tag.
 3. Create a GitHub Release referencing the tag; optionally publish to the GitHub Marketplace for discoverability.
 4. Maintain a moving major tag (`v1`) so consumers can pin without adopting breaking changes.
 
