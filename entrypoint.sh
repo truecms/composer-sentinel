@@ -490,10 +490,13 @@ def perform_run() -> Outcome:
         )
 
     if workflow_sync_policy and durable_base_branch != production_branch:
-        workflow_path = workspace / ".github" / "workflows" / "sentinel-sync.yml"
-        if not workflow_path.exists():
+        workflow_paths = [
+            workspace / ".github" / "workflows" / "composer-sentinel-sync.yml",
+            workspace / ".github" / "workflows" / "sentinel-sync.yml",
+        ]
+        if not any(candidate.exists() for candidate in workflow_paths):
             print(
-                "::error::Policy requires .github/workflows/sentinel-sync.yml when production.branch differs from pr.base",
+                "::error::Policy requires .github/workflows/composer-sentinel-sync.yml when production.branch differs from pr.base (legacy .github/workflows/sentinel-sync.yml is also accepted)",
                 file=sys.stderr,
                 flush=True,
             )

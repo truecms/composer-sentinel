@@ -69,7 +69,7 @@
 - [X] **T052** Extend the policy schema, validator, and documentation to introduce a required `production.branch` (with optional `workflow_sync`) distinct from `pr.base`, including fixtures exercising both matching and divergent configurations.
 - [X] **T053** Update `entrypoint.sh`, `src/sentinel.sh`, and related helpers to source the production branch from the new policy field, ensure durable PR rebases from `production.branch`, and emit notices when scheduled sync is required.
 - [X] **T054 [P]** Add contract/integration coverage validating behaviour when `production.branch` differs from `pr.base`, including enforcement that Sentinel refuses to proceed if the sync workflow flag is true but the workflow file is absent.
-- [X] **T055** Provide a templated GitHub Actions workflow (`examples/workflows/composer-sentinel-sync.yml`, to be copied as `.github/workflows/sentinel-sync.yml` in consumer repos) that fast-forwards `pr.base` from `production.branch`, wire it into repository templates, and document scheduling/setup guidance.
+- [X] **T055** Provide a templated GitHub Actions workflow (`examples/workflows/composer-sentinel-sync.yml`, to be copied as `.github/workflows/composer-sentinel-sync.yml` in consumer repos; the legacy `.github/workflows/sentinel-sync.yml` name remains supported) that fast-forwards `pr.base` from `production.branch`, wire it into repository templates, and document scheduling/setup guidance.
 
 ### PR Title/Body Wiring Addenda
 - [X] **T056** Wire `src/sentinel.sh` to invoke `src/render_pr.py update-pr` after each run, appending Dependency Updates (From → To) and other sections to the durable PR body using the generated run payload.

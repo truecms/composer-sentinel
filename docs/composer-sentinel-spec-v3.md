@@ -686,7 +686,7 @@ echo "Sentinel run completed"
 
 ## production ↔ durable branch sync
 
-When `pr.base` differs from `production.branch`, repositories MUST configure a scheduled GitHub Actions workflow that fast-forwards the durable branch from production (one way). The template workflow (`examples/workflows/composer-sentinel-sync.yml`, copy it to `.github/workflows/sentinel-sync.yml` in the consuming repository) performs:
+When `pr.base` differs from `production.branch`, repositories MUST configure a scheduled GitHub Actions workflow that fast-forwards the durable branch from production (one way). The template workflow (`examples/workflows/composer-sentinel-sync.yml`, copy it to `.github/workflows/composer-sentinel-sync.yml` in the consuming repository; the legacy `.github/workflows/sentinel-sync.yml` name remains supported) performs:
 
 1. Checkout production branch with `actions/checkout`.
 2. Fetch the durable branch (from `pr.base`).

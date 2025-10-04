@@ -34,7 +34,7 @@
 2. **Configure workflows**:
    - `.github/workflows/composer-sentinel.yml` executes `uses: truecms/composer-sentinel/actions/sentinel@v1` on schedule.
    - `.github/workflows/composer-sentinel-automerge.yml` executes `automerge` entrypoint on a staggered schedule.
-   - Copy `examples/workflows/composer-sentinel-sync.yml` into `.github/workflows/sentinel-sync.yml`; the scheduled run on a cron to fast-forward `pr.base` from `production.branch` when `workflow_sync: true` and the branches diverge (skips automatically when already in sync).
+   - Copy `examples/workflows/composer-sentinel-sync.yml` into `.github/workflows/composer-sentinel-sync.yml`; the scheduled run on a cron to fast-forward `pr.base` from `production.branch` when `workflow_sync: true` and the branches diverge (skips automatically when already in sync). Legacy consumers using `.github/workflows/sentinel-sync.yml` continue to work.
    - `.github/workflows/tests.yml` runs the contract, integration, unit, and performance suites (Pytest + Bats + `.tests/perf/test_large_lockfile.sh`) on every push and pull request.
 3. **Grant permissions**: Ensure workflows run with `contents: write`, `pull-requests: write`, `issues: write`, `workflows: write` so the supplied token can create PRs that trigger downstream pipelines.
 4. **Configure Docker registry secrets (Target Repository)**: Add GitHub Actions secrets for `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, and `SENTINEL_DOCKER_PASSWORD` (or `SENTINEL_DOCKER_TOKEN`) so Sentinel authenticates before pulling images. Recommended values for GHCR: `ghcr.io`, the GitHub username or `{{ github.actor }}`, and a PAT with `read:packages` scope.
@@ -63,7 +63,7 @@
 - Unknown severity issue contains current advisories and guidance.
 - Auto-merge workflow merges the PR only after status checks succeed; when a conflict is detected, Sentinel skips the merge and files/updates a GitHub issue with remediation details.
 - Downstream CI workflows (e.g., build/test pipelines) trigger on the durable PR because Sentinel pushed with the configured author token.
-- When a durable PR already exists, Sentinel logs `skipped-existing-pr` and exits early without re-running Composer; review/merge the active PR before expecting new updates. When the sync workflow flag is enabled, confirm your `.github/workflows/sentinel-sync.yml` copy succeeded recently.
+- When a durable PR already exists, Sentinel logs `skipped-existing-pr` and exits early without re-running Composer; review/merge the active PR before expecting new updates. When the sync workflow flag is enabled, confirm your `.github/workflows/composer-sentinel-sync.yml` copy succeeded recently (legacy `.github/workflows/sentinel-sync.yml` copies remain valid).
 
 ## Troubleshooting
 - **Policy validation failures**: Logs include schema pointer path; update configuration or schema simultaneously.
