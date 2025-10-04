@@ -69,5 +69,5 @@ JSON
     ./entrypoint.sh sentinel --request "${tmp_request}" --output json
 
   [ "$status" -eq 67 ]
-  [[ "$output" == *"requires .github/workflows/sentinel-sync.yml"* ]]
+  [[ "$output" == *"requires .github/workflows/composer-sentinel-sync.yml"* ]]
 }
