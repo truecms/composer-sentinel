@@ -75,6 +75,10 @@ truecms/composer-sentinel/
 - Automerge raises or updates a labelled GitHub issue whenever merge conflicts block the durable PR—even in force mode—so operators can resolve conflicts without hunting through logs.
 - Entry points attempt Docker registry authentication up-front using `SENTINEL_DOCKER_*` secrets (both Source and Target repos). Missing credentials surface as warnings rather than hard failures.
 
+### Implementation updates (2025-10-04)
+- GitHub Action summaries and durable PR bodies now share enriched advisory tables with uniform headers ("Advisory", "Package", "Reported", "Risk/Severity", "Resolution"). CVE and GHSA identifiers hyperlink to the resolved `advisory_url`, `reported_at` values surface publication timestamps, and Drupal risk labels fill the severity column whenever Composer omits `severity`.
+- New "Policy exclusions" and "Manual review required" tables match the Action summary layout so skipped or unknown-severity advisories carry the same metadata across reporting surfaces.
+
 ---
 
 ## policy file

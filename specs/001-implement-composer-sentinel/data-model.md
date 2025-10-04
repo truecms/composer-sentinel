@@ -53,6 +53,7 @@
   - `release_notes_url` (string URL to upstream release notes/changelog; MUST be HTTPS when provided)
   - `source_link` (string URL to Packagist or repository compare view for the update)
   - `release_highlights` (string summary capturing key changes pulled into the PR body table)
+- **Notes**: `cve`, `advisory_url`, `reported_at`, and `drupal_risk` populate the "Resolved advisories" tables in both the durable PR body and `GITHUB_STEP_SUMMARY`. Sentinel resolves `advisory_url` from Composer audit metadata and falls back to Drupal PSA pages when the upstream response omits a direct link.
 
 ## Entity: SkippedAdvisory
 - **Purpose**: Tracks vulnerabilities left unresolved due to policy exclusions or blockers.
@@ -65,6 +66,7 @@
   - `drupal_risk` (enum as above; derived when severity is null)
   - `reason` (enum: `policy-exclusion`, `dependency-conflict`, `unsupported-update`)
   - `justification` (string, derived from policy comments or run analysis)
+- **Notes**: Each entry drives the "Policy exclusions" table, preserving advisory hyperlinks and reported timestamps for reviewer audit while keeping Drupal risk labels available when Composer omits severity data.
 
 ## Entity: UnknownSeverityItem
 - **Purpose**: Details advisories with `severity: null`.
@@ -79,6 +81,7 @@
   - `recommended_fix` (string version or `manual`)
   - `issue_comment_url` (string)
   - `acknowledged_by` (optional string)
+- **Notes**: Items populate both the "Manual review required" PR table and the persistent unknown-severity issue, ensuring advisory links, timestamps, and Drupal risk derivations stay in sync across reporting surfaces.
 
 ## Entity: ComposerSentinelPolicy
 - **Purpose**: Configuration YAML controlling Sentinel behaviour.
