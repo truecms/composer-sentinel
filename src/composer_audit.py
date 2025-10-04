@@ -1,9 +1,22 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Dict, Iterable
 
 AdvisoryMap = Dict[str, Dict[str, str]]
+
+_DRUPAL_RISK_PATTERN = re.compile(
+    r"\b(highly critical|moderately critical|less critical|not critical|critical)\b",
+    re.IGNORECASE,
+)
+_SEVERITY_MAP = {
+    'critical': 'critical',
+    'high': 'high',
+    'medium': 'medium',
+    'moderate': 'medium',
+    'low': 'low',
+}
 
 
 def _iter_entries(entries: object) -> Iterable[Dict[str, object]]:
@@ -17,13 +30,84 @@ def _iter_entries(entries: object) -> Iterable[Dict[str, object]]:
                 yield value
 
 
+def _first_string(value: object) -> str:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            if isinstance(item, str):
+                stripped = item.strip()
+                if stripped:
+                    return stripped
+    return ''
+
+
 def _coalesce(entry: Dict[str, object], *keys: str) -> str:
     for key in keys:
         value = entry.get(key) if isinstance(entry, dict) else None
-        if isinstance(value, str):
-            stripped = value.strip()
-            if stripped:
-                return stripped
+        candidate = _first_string(value)
+        if candidate:
+            return candidate
+    return ''
+
+
+def _normalize_severity(raw: str) -> str:
+    lowered = raw.strip().lower() if raw else ''
+    return _SEVERITY_MAP.get(lowered, 'unknown') if lowered else 'unknown'
+
+
+def _extract_cve(entry: Dict[str, object]) -> str:
+    candidate = _coalesce(entry, 'cve', 'cveId')
+    if candidate:
+        return candidate
+
+    values = entry.get('cves')
+    candidate = _first_string(values)
+    if candidate:
+        return candidate
+
+    identifiers = entry.get('identifiers')
+    if isinstance(identifiers, (list, tuple, set)):
+        for identifier in identifiers:
+            if isinstance(identifier, dict) and str(identifier.get('type', '')).lower() == 'cve':
+                candidate = _first_string(identifier.get('value'))
+                if candidate:
+                    return candidate
+    return ''
+
+
+def _extract_advisory_url(entry: Dict[str, object]) -> str:
+    direct = _coalesce(entry, 'link', 'advisoryUrl', 'url')
+    if direct and direct.lower().startswith('http'):
+        return direct
+
+    urls_value = entry.get('urls')
+    candidate = _first_string(urls_value)
+    if candidate and candidate.lower().startswith('http'):
+        return candidate
+
+    for key in ('references', 'sources'):
+        values = entry.get(key)
+        if isinstance(values, (list, tuple, set)):
+            for item in values:
+                if isinstance(item, dict):
+                    candidate = _coalesce(item, 'url')
+                else:
+                    candidate = _first_string(item)
+                if candidate and candidate.lower().startswith('http'):
+                    return candidate
+
+    return ''
+
+
+def _derive_drupal_risk(title: str) -> str:
+    if not title:
+        return ''
+    match = _DRUPAL_RISK_PATTERN.search(title)
+    if match:
+        return match.group(1).lower()
     return ''
 
 
@@ -46,7 +130,8 @@ def parse_audit(raw: str) -> AdvisoryMap:
             continue
 
         advisory_id = _coalesce(entry, 'advisoryId', 'cve', 'id') or 'unknown-advisory'
-        severity = _coalesce(entry, 'severity') or 'unknown'
+        severity_raw = _coalesce(entry, 'severity')
+        severity = _normalize_severity(severity_raw)
         title = _coalesce(entry, 'title', 'link')
         recommended = _coalesce(
             entry,
@@ -55,10 +140,24 @@ def parse_audit(raw: str) -> AdvisoryMap:
             'resolvedIn',
             'affectedVersions',
         )
+        advisory_url = _extract_advisory_url(entry)
+        reported_at = _coalesce(
+            entry,
+            'reportedAt',
+            'publishedAt',
+            'disclosureDate',
+            'date',
+        )
+        cve = _extract_cve(entry)
+        drupal_risk = _derive_drupal_risk(title) if severity == 'unknown' else ''
 
         advisories[str(package)] = {
             'advisory_id': advisory_id,
+            'cve': cve,
+            'advisory_url': advisory_url,
+            'reported_at': reported_at,
             'severity': severity,
+            'drupal_risk': drupal_risk,
             'title': title,
             'recommended': recommended,
         }

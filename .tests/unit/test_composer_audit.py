@@ -19,6 +19,9 @@ def test_parse_audit_handles_list_entries():
                     "severity": "high",
                     "title": "Example advisory",
                     "patchedVersions": ">=1.2.3",
+                    "cve": "CVE-2025-1234",
+                    "link": "https://example.com/advisory",
+                    "reportedAt": "2025-01-01T00:00:00Z",
                 }
             ]
         }
@@ -29,7 +32,11 @@ def test_parse_audit_handles_list_entries():
     assert result == {
         "pkg/list": {
             "advisory_id": "GHSA-1234",
+            "cve": "CVE-2025-1234",
+            "advisory_url": "https://example.com/advisory",
+            "reported_at": "2025-01-01T00:00:00Z",
             "severity": "high",
+            "drupal_risk": "",
             "title": "Example advisory",
             "recommended": ">=1.2.3",
         }
@@ -42,9 +49,12 @@ def test_parse_audit_handles_dict_entries():
             "pkg/dict": {
                 "3": {
                     "advisoryId": "SA-CONTRIB-2025-099",
-                    "title": "Facets - Info disclosure",
+                    "title": "Drupal core - Moderately critical - Info disclosure",
                     "affectedVersions": "<2.0.10",
                     "severity": None,
+                    "references": [
+                        {"url": "https://example.org/security/SA-CONTRIB-2025-099"}
+                    ],
                 }
             }
         }
@@ -55,8 +65,12 @@ def test_parse_audit_handles_dict_entries():
     assert result == {
         "pkg/dict": {
             "advisory_id": "SA-CONTRIB-2025-099",
+            "cve": "",
+            "advisory_url": "https://example.org/security/SA-CONTRIB-2025-099",
+            "reported_at": "",
             "severity": "unknown",
-            "title": "Facets - Info disclosure",
+            "drupal_risk": "moderately critical",
+            "title": "Drupal core - Moderately critical - Info disclosure",
             "recommended": "<2.0.10",
         }
     }
