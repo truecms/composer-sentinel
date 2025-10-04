@@ -110,6 +110,21 @@ policy_path_value = payload.get("policy_path")
 
 runtime_info: Dict[str, Any] = {}
 
+raw_actor = payload.get("git_actor")
+git_actor_payload: Dict[str, Any] = raw_actor if isinstance(raw_actor, dict) else {}
+
+
+def resolve_pr_token(actor_block: Dict[str, Any]) -> Optional[str]:
+    secret_name = actor_block.get("token_secret") if isinstance(actor_block, dict) else None
+    if isinstance(secret_name, str) and secret_name.strip():
+        candidate = os.environ.get(secret_name.strip())
+        if candidate:
+            return candidate
+    fallback = os.environ.get("GITHUB_TOKEN")
+    if fallback:
+        return fallback
+    return None
+
 
 def minimal_yaml_load(text: str) -> Dict[str, Any]:
     root: Dict[str, Any] = {}
@@ -314,6 +329,10 @@ def write_step_summary(response: Dict[str, Any]) -> None:
 
     def severity_with_risk(entry: Dict[str, Any]) -> str:
         severity_value = format_severity(entry.get("severity"))
+        if severity_value == "Unknown":
+            package_raw = entry.get("package")
+            if isinstance(package_raw, str) and package_raw.strip().lower().startswith("drupal/"):
+                severity_value = "Drupal"
         risk_raw = entry.get("drupal_risk")
         if isinstance(risk_raw, str):
             trimmed = risk_raw.strip()
@@ -664,7 +683,16 @@ suffix = repo.split("/")[-1]
 
 branch_name = durable_pr_payload.get("branch") or f"deps/{suffix}"
 
-pr_number = durable_pr_payload.get("number") or int(hashlib.sha256(run_id.encode()).hexdigest()[:6], 16) % 9000 + 100
+pr_number_actual = None
+if isinstance(durable_pr_payload, dict):
+    number_value = durable_pr_payload.get("number")
+    if isinstance(number_value, int):
+        pr_number_actual = number_value if number_value > 0 else None
+    elif isinstance(number_value, str) and number_value.strip().isdigit():
+        parsed_value = int(number_value.strip())
+        pr_number_actual = parsed_value if parsed_value > 0 else None
+
+pr_number = pr_number_actual or int(hashlib.sha256(run_id.encode()).hexdigest()[:6], 16) % 9000 + 100
 pr_url = durable_pr_payload.get("url")
 existing_title = durable_pr_payload.get("title") if isinstance(durable_pr_payload, dict) else None
 existing_pr_state = durable_pr_payload.get("status") if isinstance(durable_pr_payload, dict) else None
@@ -882,6 +910,8 @@ unknown_rollup = {
     "run_id": run_id,
 }
 
+pr_body_update: Optional[Dict[str, Any]] = None
+
 if render_pr:
     pr_tables = render_pr.build_pr_tables(
         resolved_entries,
@@ -896,6 +926,36 @@ if render_pr:
         annotations=annotations,
         warnings=warnings,
     )
+    if pr_section and pr_number_actual:
+        token_value = resolve_pr_token(git_actor_payload)
+        if token_value:
+            try:
+                api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+                client = render_pr.GitHubClient(token=token_value, api_url=api_url)
+                pr_record = client.get_pull_request(repo, pr_number_actual)
+                existing_body = pr_record.get("body") or ""
+                if existing_body.strip() in {
+                    "",
+                    "Automated Composer Sentinel security updates.",
+                    "Automated Composer Sentinel security updates",
+                }:
+                    existing_body = ""
+                new_body = render_pr.append_run_section(existing_body, pr_section)
+                if new_body.strip() != existing_body.strip():
+                    client.update_pull_request_body(repo, pr_number_actual, new_body)
+                    pr_body_update = {"status": "updated", "length": len(new_body)}
+                else:
+                    pr_body_update = {"status": "noop", "length": len(existing_body)}
+            except render_pr.GitHubError as exc:
+                warnings.append(
+                    f"Failed to update durable PR body via GitHub API (status {exc.status}): {str(exc)[:160]}"
+                )
+            except ValueError as exc:
+                warnings.append(f"Failed to initialise GitHub client for PR update: {exc}")
+            except Exception as exc:  # pragma: no cover - defensive
+                warnings.append(f"Unexpected error updating durable PR body: {exc}")
+        else:
+            warnings.append("Unable to update durable PR body; no GitHub token available.")
 else:
     def combine(label, items, formatter):
         return f"{label}: " + (", ".join(formatter(entry) for entry in items) if items else "None")
@@ -942,6 +1002,8 @@ response = {
 
 if pr_section:
     response["pr_body_section"] = pr_section
+    if pr_body_update:
+        response["pr_body_update"] = pr_body_update
 
 if runtime_info:
     response["runtime"] = runtime_info
