@@ -304,7 +304,12 @@ def build_pr_tables(
         if severity_raw:
             severity_display = severity_raw.replace("_", " ").replace("-", " ").title()
         else:
-            severity_display = "Unknown"
+            package_raw = entry.get("package")
+            package_name = package_raw.strip().lower() if isinstance(package_raw, str) else ""
+            if package_name.startswith("drupal/"):
+                severity_display = "Drupal"
+            else:
+                severity_display = "Unknown"
         risk_raw = entry.get("drupal_risk")
         if isinstance(risk_raw, str) and risk_raw.strip():
             severity_display += f" ({risk_raw})"
