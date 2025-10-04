@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -8,9 +9,11 @@ ENTRYPOINT = Path(__file__).resolve().parents[2] / "entrypoint.sh"
 
 
 def test_durable_pr_flow_updates_branch_and_summary(tmp_path):
+    summary_path = tmp_path / "summary.md"
     env = {
-        **dict(),
+        **os.environ,
         "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "GITHUB_STEP_SUMMARY": str(summary_path),
     }
 
     result = subprocess.run(
@@ -38,3 +41,6 @@ def test_durable_pr_flow_updates_branch_and_summary(tmp_path):
     assert "resolved" in pr_tables
     assert "unknown" in pr_tables
     assert "skipped" in pr_tables
+
+    summary_text = summary_path.read_text(encoding="utf-8")
+    assert "| Package | Advisory | CVE | From | To | Severity | Reported |" in summary_text

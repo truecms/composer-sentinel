@@ -254,37 +254,123 @@ def build_pr_tables(
 ) -> Dict[str, str]:
     """Return Markdown tables for resolved, skipped, and unknown advisories."""
 
-    resolved_rows = [
-        [
-            entry.get("package", ""),
-            entry.get("advisory_id", ""),
-            entry.get("from_version", ""),
-            entry.get("to_version", ""),
-            entry.get("severity", ""),
-            entry.get("rationale", ""),
-        ]
-        for entry in resolved
-    ]
+    dependency_updates = list(dependency_updates or [])
 
-    skipped_rows = [
-        [
-            entry.get("package", ""),
-            entry.get("advisory_id", ""),
-            entry.get("reason", ""),
-            entry.get("justification", ""),
-        ]
-        for entry in skipped
-    ]
+    package_links: Dict[str, str] = {}
+    for item in dependency_updates:
+        package_name = item.get("package")
+        if not isinstance(package_name, str):
+            continue
+        packagist_url = item.get("packagist_url")
+        if isinstance(packagist_url, str) and packagist_url.strip():
+            package_links[package_name] = packagist_url.strip()
 
-    unknown_rows = [
-        [
-            entry.get("package", ""),
-            entry.get("advisory_id", ""),
-            entry.get("recommended", ""),
-            entry.get("notes", ""),
-        ]
-        for entry in unknown
-    ]
+    def format_package(name: str) -> str:
+        if not name:
+            return "n/a"
+        url = package_links.get(name)
+        if url:
+            return f"[{name}]({url})"
+        return name
+
+    def format_advisory(entry: Dict[str, Any]) -> str:
+        advisory_id = str(entry.get("advisory_id", "")).strip() or "n/a"
+        link = entry.get("advisory_url")
+        if isinstance(link, str):
+            trimmed = link.strip()
+            if trimmed:
+                return f"[{advisory_id}]({trimmed})"
+        return advisory_id
+
+    def format_cve(entry: Dict[str, Any]) -> str:
+        raw = entry.get("cve")
+        if raw is None:
+            return ""
+        value = str(raw).strip()
+        if not value:
+            return ""
+        upper = value.upper()
+        if upper.startswith("CVE-"):
+            return f"[{upper}](https://nvd.nist.gov/vuln/detail/{upper})"
+        link = entry.get("advisory_url")
+        if isinstance(link, str):
+            trimmed = link.strip()
+            if trimmed:
+                return f"[{value}]({trimmed})"
+        return value
+
+    def format_severity(entry: Dict[str, Any]) -> str:
+        severity_raw = str(entry.get("severity", "") or "").strip()
+        if severity_raw:
+            severity_display = severity_raw.replace("_", " ").replace("-", " ").title()
+        else:
+            severity_display = "Unknown"
+        risk_raw = entry.get("drupal_risk")
+        if isinstance(risk_raw, str) and risk_raw.strip():
+            severity_display += f" ({risk_raw})"
+        return severity_display
+
+    def format_reported(entry: Dict[str, Any]) -> str:
+        reported_raw = entry.get("reported_at")
+        if not isinstance(reported_raw, str):
+            return ""
+        text = reported_raw.strip()
+        if not text:
+            return ""
+        iso_text = text[:-1] + "+00:00" if text.endswith("Z") else text
+        try:
+            parsed = datetime.fromisoformat(iso_text)
+            return parsed.date().isoformat()
+        except ValueError:
+            if "T" in text:
+                return text.split("T", 1)[0]
+            return text
+
+    resolved_rows = []
+    for entry in resolved:
+        package = entry.get("package", "") or ""
+        resolved_rows.append(
+            [
+                format_package(package),
+                format_advisory(entry),
+                format_cve(entry) or "n/a",
+                entry.get("from_version", "") or "",
+                entry.get("to_version", "") or "",
+                format_severity(entry),
+                format_reported(entry) or "n/a",
+                entry.get("rationale", "") or "",
+            ]
+        )
+
+    skipped_rows = []
+    for entry in skipped:
+        package = entry.get("package", "") or ""
+        skipped_rows.append(
+            [
+                format_package(package),
+                format_advisory(entry),
+                format_cve(entry) or "n/a",
+                str(entry.get("reason", "")).replace("_", " ").replace("-", " ").strip().capitalize()
+                or "Policy exclusion",
+                format_reported(entry) or "n/a",
+                entry.get("justification", "") or "",
+            ]
+        )
+
+    unknown_rows = []
+    for entry in unknown:
+        package = entry.get("package", "") or ""
+        unknown_rows.append(
+            [
+                format_package(package),
+                format_advisory(entry),
+                format_cve(entry) or "n/a",
+                entry.get("recommended", "") or "",
+                format_reported(entry) or "n/a",
+                entry.get("drupal_risk", "") or "n/a",
+                entry.get("notes", "") or "Needs review",
+            ]
+        )
 
     dependency_rows: List[List[str]] = []
     if dependency_updates:
@@ -323,15 +409,39 @@ def build_pr_tables(
 
     tables: Dict[str, str] = {
         "resolved": _render_table(
-            ["Package", "Advisory", "From", "To", "Severity", "Notes"],
+            [
+                "Package",
+                "Advisory",
+                "CVE",
+                "From",
+                "To",
+                "Severity",
+                "Reported",
+                "Notes",
+            ],
             resolved_rows,
         ),
         "skipped": _render_table(
-            ["Package", "Advisory", "Reason", "Justification"],
+            [
+                "Package",
+                "Advisory",
+                "CVE",
+                "Reason",
+                "Reported",
+                "Justification",
+            ],
             skipped_rows,
         ),
         "unknown": _render_table(
-            ["Package", "Advisory", "Recommended", "Notes"],
+            [
+                "Package",
+                "Advisory",
+                "CVE",
+                "Recommended",
+                "Reported",
+                "Drupal Risk",
+                "Notes",
+            ],
             unknown_rows,
         ),
     }
