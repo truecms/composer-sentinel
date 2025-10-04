@@ -919,6 +919,11 @@ def perform_run() -> Outcome:
                 {
                     "package": package,
                     "advisory_id": advisory["advisory_id"],
+                    "cve": advisory.get("cve") or "",
+                    "advisory_url": advisory.get("advisory_url") or "",
+                    "reported_at": advisory.get("reported_at") or "",
+                    "severity": advisory.get("severity", "unknown"),
+                    "drupal_risk": advisory.get("drupal_risk") or "",
                     "reason": "pinned-version",
                     "justification": f"Constraint '{existing_constraint}' prevents upgrade within {policy_max_bump} bump",
                 }
@@ -949,6 +954,11 @@ def perform_run() -> Outcome:
                 {
                     "package": package,
                     "advisory_id": advisory["advisory_id"],
+                    "cve": advisory.get("cve") or "",
+                    "advisory_url": advisory.get("advisory_url") or "",
+                    "reported_at": advisory.get("reported_at") or "",
+                    "severity": advisory.get("severity", "unknown"),
+                    "drupal_risk": advisory.get("drupal_risk") or "",
                     "reason": "require-failed",
                     "justification": (require_proc.stderr or require_proc.stdout).strip()[:240],
                 }
@@ -1000,6 +1010,11 @@ def perform_run() -> Outcome:
                     {
                         "package": package,
                         "advisory_id": entry["advisory_id"],
+                        "cve": entry.get("cve") or "",
+                        "advisory_url": entry.get("advisory_url") or "",
+                        "reported_at": entry.get("reported_at") or "",
+                        "severity": entry.get("severity", "unknown"),
+                        "drupal_risk": entry.get("drupal_risk") or "",
                         "reason": "update-failed",
                         "justification": update_proc.stderr.strip()[:240],
                     }
@@ -1073,8 +1088,12 @@ def perform_run() -> Outcome:
                     "current_version": initial_version,
                     "target_version": updated_version,
                     "advisory_id": entry["advisory_id"],
-                    "severity": entry["severity"],
-                    "notes": entry["title"],
+                    "cve": entry.get("cve") or "",
+                    "advisory_url": entry.get("advisory_url") or "",
+                    "reported_at": entry.get("reported_at") or "",
+                    "severity": entry.get("severity", "unknown"),
+                    "drupal_risk": entry.get("drupal_risk") or "",
+                    "notes": entry.get("title"),
                 }
             )
 
@@ -1102,6 +1121,11 @@ def perform_run() -> Outcome:
             {
                 "package": package,
                 "advisory_id": entry["advisory_id"],
+                "cve": entry.get("cve") or "",
+                "advisory_url": entry.get("advisory_url") or "",
+                "reported_at": entry.get("reported_at") or "",
+                "severity": entry.get("severity", "unknown"),
+                "drupal_risk": entry.get("drupal_risk") or "",
                 "recommended_fix": entry.get("recommended") or "manual",
                 "notes": entry.get("title") or "Needs review",
             }
