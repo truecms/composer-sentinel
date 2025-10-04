@@ -43,7 +43,11 @@
   - `current_version` (string)
   - `target_version` (string)
   - `advisory_id` (string, GHSA or CVE)
+  - `cve` (string optional; populated when Composer reports a CVE identifier distinct from `advisory_id`)
+  - `advisory_url` (string URL to the upstream advisory or PSA; MUST be HTTPS when provided)
+  - `reported_at` (ISO-8601 timestamp describing when the advisory was published)
   - `severity` (enum: `low`, `medium`, `high`, `critical`, `unknown`)
+  - `drupal_risk` (enum: `critical`, `highly critical`, `moderately critical`, `less critical`, `not critical`; derived from Drupal advisory titles when `severity` is `unknown`)
   - `resolution_type` (enum: `update`, `policy-excluded`, `blocked`)
   - `notes` (string)
   - `release_notes_url` (string URL to upstream release notes/changelog; MUST be HTTPS when provided)
@@ -55,6 +59,10 @@
 - **Fields**:
   - `package` (string)
   - `advisory_id` (string)
+  - `cve` (string optional)
+  - `advisory_url` (string URL to the upstream advisory)
+  - `reported_at` (ISO-8601 timestamp)
+  - `drupal_risk` (enum as above; derived when severity is null)
   - `reason` (enum: `policy-exclusion`, `dependency-conflict`, `unsupported-update`)
   - `justification` (string, derived from policy comments or run analysis)
 
@@ -63,6 +71,10 @@
 - **Fields**:
   - `package` (string)
   - `advisory_id` (string)
+  - `cve` (string optional)
+  - `advisory_url` (string URL to the upstream advisory)
+  - `reported_at` (ISO-8601 timestamp)
+  - `drupal_risk` (enum as above)
   - `introduced` (string version)
   - `recommended_fix` (string version or `manual`)
   - `issue_comment_url` (string)
