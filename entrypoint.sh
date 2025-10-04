@@ -69,6 +69,7 @@ DEFAULT_BRANCH_PREFIX = "deps/"
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 
 from render_pr import GitHubClient, GitHubError  # type: ignore
+from composer_audit import parse_audit
 
 
 def _minimal_yaml_load(text: str) -> Dict[str, Any]:
@@ -134,27 +135,6 @@ def load_lock_versions(lock_path: Path) -> Dict[str, str]:
         warning(f"Failed to parse composer.lock: {exc}")
     return versions
 
-
-def parse_audit(raw: str) -> Dict[str, Dict[str, str]]:
-    advisories: Dict[str, Dict[str, str]] = {}
-    if not raw:
-        return advisories
-    data = json.loads(raw)
-    for package, entries in (data.get("advisories") or {}).items():
-        if not entries:
-            continue
-        entry = entries[0]
-        advisories[package] = {
-            "advisory_id": entry.get("advisoryId") or entry.get("cve") or "unknown-advisory",
-            "severity": (entry.get("severity") or "unknown") or "unknown",
-            "title": entry.get("title") or entry.get("link") or "",
-            "recommended": entry.get("patchedVersions")
-            or entry.get("fixVersion")
-            or entry.get("resolvedIn")
-            or entry.get("affectedVersions")
-            or "",
-        }
-    return advisories
 
 
 @dataclass
