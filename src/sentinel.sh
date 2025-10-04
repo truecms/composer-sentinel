@@ -464,10 +464,13 @@ if not durable_pr_base:
 
 workspace_root = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
 if production_workflow_sync and durable_pr_base != production_branch:
-    expected = workspace_root / ".github" / "workflows" / "sentinel-sync.yml"
-    if not expected.exists():
+    sync_candidates = [
+        workspace_root / ".github" / "workflows" / "composer-sentinel-sync.yml",
+        workspace_root / ".github" / "workflows" / "sentinel-sync.yml",
+    ]
+    if not any(candidate.exists() for candidate in sync_candidates):
         print(
-            "::error::Policy requires .github/workflows/sentinel-sync.yml when production.branch differs from pr.base",
+            "::error::Policy requires .github/workflows/composer-sentinel-sync.yml when production.branch differs from pr.base (legacy .github/workflows/sentinel-sync.yml is also accepted)",
             file=sys.stderr,
         )
         sys.exit(67)
