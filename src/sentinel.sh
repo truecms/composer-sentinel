@@ -83,6 +83,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -266,6 +267,60 @@ def write_step_summary(response: Dict[str, Any]) -> None:
             )
         return "".join(table_lines)
 
+    def format_advisory_link(entry: Dict[str, Any]) -> str:
+        identifier_raw = entry.get("advisory_id")
+        identifier = str(identifier_raw).strip() if identifier_raw is not None else ""
+        identifier = identifier or "n/a"
+        url = entry.get("advisory_url")
+        if isinstance(url, str):
+            trimmed = url.strip()
+            if trimmed:
+                return f"[{identifier}]({trimmed})"
+        return identifier
+
+    def format_cve_link(entry: Dict[str, Any]) -> str:
+        cve_raw = entry.get("cve")
+        if cve_raw is None:
+            return ""
+        cve = str(cve_raw).strip()
+        if not cve:
+            return ""
+        upper = cve.upper()
+        if upper.startswith("CVE-"):
+            return f"[{upper}](https://nvd.nist.gov/vuln/detail/{upper})"
+        url = entry.get("advisory_url")
+        if isinstance(url, str):
+            trimmed = url.strip()
+            if trimmed:
+                return f"[{cve}]({trimmed})"
+        return cve
+
+    def format_reported_value(value: Any) -> str:
+        if not isinstance(value, str):
+            return ""
+        text = value.strip()
+        if not text:
+            return ""
+        iso_candidate = text
+        if iso_candidate.endswith("Z"):
+            iso_candidate = iso_candidate[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(iso_candidate)
+            return dt.date().isoformat()
+        except ValueError:
+            if "T" in text:
+                return text.split("T", 1)[0]
+            return text
+
+    def severity_with_risk(entry: Dict[str, Any]) -> str:
+        severity_value = format_severity(entry.get("severity"))
+        risk_raw = entry.get("drupal_risk")
+        if isinstance(risk_raw, str):
+            trimmed = risk_raw.strip()
+            if trimmed:
+                return f"{severity_value} ({trimmed})"
+        return severity_value
+
     summary_lines.append("## Composer Sentinel Summary\n\n")
     summary_lines.append(build_overview_table(overview_rows))
     summary_lines.append("\n")
@@ -295,8 +350,12 @@ def write_step_summary(response: Dict[str, Any]) -> None:
 
     if resolved_entries:
         summary_lines.append("### Remediation Details\n\n")
-        summary_lines.append("| Package | Advisory | From | To | Severity |\n")
-        summary_lines.append("| --- | --- | --- | --- | --- |\n")
+        summary_lines.append(
+            "| Package | Advisory | CVE | From | To | Severity | Reported |\n"
+        )
+        summary_lines.append(
+            "| --- | --- | --- | --- | --- | --- | --- |\n"
+        )
         for entry in resolved_entries:
             package_name = entry.get("package")
             package_display = package_name if package_name else "n/a"
@@ -308,17 +367,94 @@ def write_step_summary(response: Dict[str, Any]) -> None:
                 if isinstance(link, str) and link.strip():
                     trimmed = link.strip()
                     package_display = f"[{package_display}]({trimmed})"
+            advisory_cell = format_advisory_link(entry)
+            cve_cell = format_cve_link(entry) or "n/a"
+            severity_cell = severity_with_risk(entry)
+            reported_cell = format_reported_value(entry.get("reported_at")) or "n/a"
             summary_lines.append(
                 "| "
                 + escape_summary_cell(package_display)
                 + " | "
-                + escape_summary_cell(entry.get("advisory_id") or "n/a")
+                + escape_summary_cell(advisory_cell)
+                + " | "
+                + escape_summary_cell(cve_cell)
                 + " | "
                 + escape_summary_cell(entry.get("from_version") or "n/a")
                 + " | "
                 + escape_summary_cell(entry.get("to_version") or "n/a")
                 + " | "
-                + escape_summary_cell(format_severity(entry.get("severity")))
+                + escape_summary_cell(severity_cell)
+                + " | "
+                + escape_summary_cell(reported_cell)
+                + " |\n"
+            )
+        summary_lines.append("\n")
+
+    if skipped_entries:
+        summary_lines.append("### Policy Exclusions\n\n")
+        summary_lines.append(
+            "| Package | Advisory | CVE | Reason | Reported | Justification |\n"
+        )
+        summary_lines.append(
+            "| --- | --- | --- | --- | --- | --- |\n"
+        )
+        for entry in skipped_entries:
+            package_display = entry.get("package") or "n/a"
+            advisory_cell = format_advisory_link(entry)
+            cve_cell = format_cve_link(entry) or "n/a"
+            reason_raw = entry.get("reason") or "policy-exclusion"
+            reason_display = str(reason_raw).replace("_", " ").replace("-", " ").strip()
+            reason_display = reason_display.capitalize() if reason_display else "Policy exclusion"
+            reported_cell = format_reported_value(entry.get("reported_at")) or "n/a"
+            justification = entry.get("justification") or "n/a"
+            summary_lines.append(
+                "| "
+                + escape_summary_cell(package_display)
+                + " | "
+                + escape_summary_cell(advisory_cell)
+                + " | "
+                + escape_summary_cell(cve_cell)
+                + " | "
+                + escape_summary_cell(reason_display)
+                + " | "
+                + escape_summary_cell(reported_cell)
+                + " | "
+                + escape_summary_cell(justification)
+                + " |\n"
+            )
+        summary_lines.append("\n")
+
+    if unknown_items:
+        summary_lines.append("### Manual Review Required\n\n")
+        summary_lines.append(
+            "| Package | Advisory | CVE | Recommended | Reported | Drupal Risk | Notes |\n"
+        )
+        summary_lines.append(
+            "| --- | --- | --- | --- | --- | --- | --- |\n"
+        )
+        for entry in unknown_items:
+            package_display = entry.get("package") or "n/a"
+            advisory_cell = format_advisory_link(entry)
+            cve_cell = format_cve_link(entry) or "n/a"
+            recommended = entry.get("recommended") or "manual"
+            reported_cell = format_reported_value(entry.get("reported_at")) or "n/a"
+            drupal_risk = entry.get("drupal_risk") or ""
+            notes_cell = entry.get("notes") or "Needs review"
+            summary_lines.append(
+                "| "
+                + escape_summary_cell(package_display)
+                + " | "
+                + escape_summary_cell(advisory_cell)
+                + " | "
+                + escape_summary_cell(cve_cell)
+                + " | "
+                + escape_summary_cell(recommended)
+                + " | "
+                + escape_summary_cell(reported_cell)
+                + " | "
+                + escape_summary_cell(drupal_risk or "n/a")
+                + " | "
+                + escape_summary_cell(notes_cell)
                 + " |\n"
             )
         summary_lines.append("\n")
@@ -327,7 +463,7 @@ def write_step_summary(response: Dict[str, Any]) -> None:
     if skipped_entries:
         count = len(skipped_entries)
         notes.append(
-            f"{count} advisory{'ies' if count != 1 else ''} skipped per policy settings."
+            f"{count} advisory{'ies' if count != 1 else ''} skipped per policy settings (see Policy Exclusions table)."
         )
     if unknown_items:
         count = len(unknown_items)
@@ -335,7 +471,7 @@ def write_step_summary(response: Dict[str, Any]) -> None:
         issue_number = unknown_rollup.get("issue_number")
         if issue_number:
             note += f" (escalation #{issue_number})"
-        notes.append(note + ".")
+        notes.append(note + " (see Manual Review Required table.)")
     for warning in warnings:
         notes.append(warning)
 
@@ -550,6 +686,10 @@ for advisory in composer_audit.get("advisories", []):
             "from_version": from_version,
             "to_version": to_version,
             "severity": severity,
+            "cve": advisory.get("cve", ""),
+            "advisory_url": advisory.get("advisory_url", ""),
+            "reported_at": advisory.get("reported_at", ""),
+            "drupal_risk": advisory.get("drupal_risk", ""),
             "rationale": "Updated via Composer Sentinel",
         }
     )
@@ -600,6 +740,11 @@ skipped_entries = [
         "advisory_id": skipped.get("advisory_id", ""),
         "reason": skipped.get("reason", "policy-exclusion"),
         "justification": skipped.get("justification", ""),
+        "cve": skipped.get("cve", ""),
+        "advisory_url": skipped.get("advisory_url", ""),
+        "reported_at": skipped.get("reported_at", ""),
+        "severity": skipped.get("severity", "unknown"),
+        "drupal_risk": skipped.get("drupal_risk", ""),
     }
     for skipped in composer_audit.get("skipped", [])
 ]
@@ -612,6 +757,11 @@ unknown_entries = [
         "recommended": item.get("recommended_fix")
         or item.get("recommended")
         or "manual",
+        "cve": item.get("cve", ""),
+        "advisory_url": item.get("advisory_url", ""),
+        "reported_at": item.get("reported_at", ""),
+        "severity": item.get("severity", "unknown"),
+        "drupal_risk": item.get("drupal_risk", ""),
     }
     for item in composer_audit.get("unknown", [])
 ]
