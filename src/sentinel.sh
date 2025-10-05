@@ -370,10 +370,10 @@ def write_step_summary(response: Dict[str, Any]) -> None:
     if resolved_entries:
         summary_lines.append("### Remediation Details\n\n")
         summary_lines.append(
-            "| Package | Advisory | CVE | From | To | Severity | Reported |\n"
+            "| Package | Advisory | CVE | Version | Severity | Reported |\n"
         )
         summary_lines.append(
-            "| --- | --- | --- | --- | --- | --- | --- |\n"
+            "| --- | --- | --- | --- | --- | --- |\n"
         )
         for entry in resolved_entries:
             package_name = entry.get("package")
@@ -390,6 +390,16 @@ def write_step_summary(response: Dict[str, Any]) -> None:
             cve_cell = format_cve_link(entry) or "n/a"
             severity_cell = severity_with_risk(entry)
             reported_cell = format_reported_value(entry.get("reported_at")) or "n/a"
+            from_version = entry.get("from_version") or ""
+            to_version = entry.get("to_version") or ""
+            if from_version and to_version:
+                version_display = f"{from_version} → {to_version}"
+            elif to_version:
+                version_display = f"→ {to_version}"
+            elif from_version:
+                version_display = str(from_version)
+            else:
+                version_display = "n/a"
             summary_lines.append(
                 "| "
                 + escape_summary_cell(package_display)
@@ -398,9 +408,7 @@ def write_step_summary(response: Dict[str, Any]) -> None:
                 + " | "
                 + escape_summary_cell(cve_cell)
                 + " | "
-                + escape_summary_cell(entry.get("from_version") or "n/a")
-                + " | "
-                + escape_summary_cell(entry.get("to_version") or "n/a")
+                + escape_summary_cell(version_display)
                 + " | "
                 + escape_summary_cell(severity_cell)
                 + " | "
@@ -411,70 +419,42 @@ def write_step_summary(response: Dict[str, Any]) -> None:
 
     if skipped_entries:
         summary_lines.append("### Policy Exclusions\n\n")
-        summary_lines.append(
-            "| Package | Advisory | CVE | Reason | Reported | Justification |\n"
-        )
-        summary_lines.append(
-            "| --- | --- | --- | --- | --- | --- |\n"
-        )
         for entry in skipped_entries:
-            package_display = entry.get("package") or "n/a"
-            advisory_cell = format_advisory_link(entry)
-            cve_cell = format_cve_link(entry) or "n/a"
+            package_display = escape_summary_cell(entry.get("package") or "n/a")
+            advisory_cell = escape_summary_cell(format_advisory_link(entry))
+            cve_cell = escape_summary_cell(format_cve_link(entry) or "n/a")
             reason_raw = entry.get("reason") or "policy-exclusion"
             reason_display = str(reason_raw).replace("_", " ").replace("-", " ").strip()
             reason_display = reason_display.capitalize() if reason_display else "Policy exclusion"
-            reported_cell = format_reported_value(entry.get("reported_at")) or "n/a"
-            justification = entry.get("justification") or "n/a"
+            reported_cell = escape_summary_cell(
+                format_reported_value(entry.get("reported_at")) or "n/a"
+            )
+            justification = escape_summary_cell(entry.get("justification") or "n/a")
             summary_lines.append(
-                "| "
-                + escape_summary_cell(package_display)
-                + " | "
-                + escape_summary_cell(advisory_cell)
-                + " | "
-                + escape_summary_cell(cve_cell)
-                + " | "
-                + escape_summary_cell(reason_display)
-                + " | "
-                + escape_summary_cell(reported_cell)
-                + " | "
-                + escape_summary_cell(justification)
-                + " |\n"
+                f"- {package_display}: {advisory_cell} ({cve_cell}) — {reason_display}; "
+                f"reported {reported_cell}; justification: {justification}\n"
             )
         summary_lines.append("\n")
 
     if unknown_items:
         summary_lines.append("### Manual Review Required\n\n")
-        summary_lines.append(
-            "| Package | Advisory | CVE | Recommended | Reported | Drupal Risk | Notes |\n"
-        )
-        summary_lines.append(
-            "| --- | --- | --- | --- | --- | --- | --- |\n"
-        )
         for entry in unknown_items:
-            package_display = entry.get("package") or "n/a"
-            advisory_cell = format_advisory_link(entry)
-            cve_cell = format_cve_link(entry) or "n/a"
-            recommended = entry.get("recommended") or "manual"
-            reported_cell = format_reported_value(entry.get("reported_at")) or "n/a"
-            drupal_risk = entry.get("drupal_risk") or ""
-            notes_cell = entry.get("notes") or "Needs review"
+            package_display = escape_summary_cell(entry.get("package") or "n/a")
+            advisory_cell = escape_summary_cell(format_advisory_link(entry))
+            cve_cell = escape_summary_cell(format_cve_link(entry) or "n/a")
+            recommended = escape_summary_cell(
+                entry.get("recommended")
+                or entry.get("recommended_version")
+                or "manual"
+            )
+            reported_cell = escape_summary_cell(
+                format_reported_value(entry.get("reported_at")) or "n/a"
+            )
+            drupal_risk = escape_summary_cell(entry.get("drupal_risk") or "n/a")
+            notes_cell = escape_summary_cell(entry.get("notes") or "Needs review")
             summary_lines.append(
-                "| "
-                + escape_summary_cell(package_display)
-                + " | "
-                + escape_summary_cell(advisory_cell)
-                + " | "
-                + escape_summary_cell(cve_cell)
-                + " | "
-                + escape_summary_cell(recommended)
-                + " | "
-                + escape_summary_cell(reported_cell)
-                + " | "
-                + escape_summary_cell(drupal_risk or "n/a")
-                + " | "
-                + escape_summary_cell(notes_cell)
-                + " |\n"
+                f"- {package_display}: {advisory_cell} ({cve_cell}) — recommended {recommended}; "
+                f"reported {reported_cell}; Drupal risk: {drupal_risk}; notes: {notes_cell}\n"
             )
         summary_lines.append("\n")
 
@@ -482,7 +462,7 @@ def write_step_summary(response: Dict[str, Any]) -> None:
     if skipped_entries:
         count = len(skipped_entries)
         notes.append(
-            f"{count} advisory{'ies' if count != 1 else ''} skipped per policy settings (see Policy Exclusions table)."
+            f"{count} advisory{'ies' if count != 1 else ''} skipped per policy settings (see Policy Exclusions section)."
         )
     if unknown_items:
         count = len(unknown_items)
@@ -490,7 +470,7 @@ def write_step_summary(response: Dict[str, Any]) -> None:
         issue_number = unknown_rollup.get("issue_number")
         if issue_number:
             note += f" (escalation #{issue_number})"
-        notes.append(note + " (see Manual Review Required table.)")
+        notes.append(note + " (see Manual Review Required section.)")
     for warning in warnings:
         notes.append(warning)
 
