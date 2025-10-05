@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate `.github/composer-sentinel.yml` against the shipped JSON schema."""
+"""Validate `.github/composer-sentinel-settings.yml` (legacy `.github/composer-sentinel.yml`) against the shipped JSON schema."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--policy",
         required=True,
         type=Path,
-        help="Path to .github/composer-sentinel.yml to validate",
+        help="Path to the Composer Sentinel policy file (defaults to .github/composer-sentinel-settings.yml)",
     )
     parser.add_argument(
         "--schema",

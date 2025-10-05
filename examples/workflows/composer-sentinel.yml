@@ -30,7 +30,7 @@ jobs:
       - name: Run Composer Sentinel
         uses: ./.github/actions/composer-sentinel/actions/sentinel
         with:
-          policy-path: .github/composer-sentinel.yml
+          policy-path: .github/composer-sentinel-settings.yml
         env:
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}

@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
+LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
+
 
 def minimal_yaml_load(text: str) -> Dict[str, Any]:
     root: Dict[str, Any] = {}
@@ -88,9 +91,21 @@ def write_github_output(production: str, base: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    policy_arg = argv[1] if len(argv) > 1 else os.environ.get(
-        "SENTINEL_POLICY_PATH", ".github/composer-sentinel.yml"
-    )
+    if len(argv) > 1:
+        policy_arg = argv[1]
+    else:
+        env_policy = os.environ.get("SENTINEL_POLICY_PATH", "")
+        if env_policy:
+            policy_arg = env_policy
+        else:
+            default_candidate = Path(DEFAULT_POLICY_PATH)
+            legacy_candidate = Path(LEGACY_POLICY_PATH)
+            if default_candidate.exists():
+                policy_arg = DEFAULT_POLICY_PATH
+            elif legacy_candidate.exists():
+                policy_arg = LEGACY_POLICY_PATH
+            else:
+                policy_arg = DEFAULT_POLICY_PATH
     policy_path = Path(policy_arg)
     try:
         policy = load_policy(policy_path)

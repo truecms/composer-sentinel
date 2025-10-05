@@ -2,6 +2,10 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [1.0.2] - 2025-10-05
+
+- Introduced `.github/composer-sentinel-settings.yml` as the recommended policy file, added runtime fallback for the legacy path, and automated configuration upgrade PR creation when repositories still use the old filename.
+
 ## [1.0.1] - 2025-10-05
 
 - Logged user request to institute mandatory change log entries for every assistant action and updated

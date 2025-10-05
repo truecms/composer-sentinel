@@ -67,6 +67,9 @@ sys.path.insert(0, str(SRC_DIR))
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_BRANCH_PREFIX = "deps/"
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
+DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
+LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
+CONFIG_UPGRADE_BRANCH = "sentinel/configuration-updgrade"
 
 from render_pr import GitHubClient, GitHubError  # type: ignore
 from composer_audit import parse_audit
@@ -264,17 +267,181 @@ def ensure_pr(
     ).data or {}
 
 
+def maybe_create_configuration_upgrade_pr(
+    *,
+    workspace: Path,
+    repo: str,
+    owner: str,
+    base_branch: str,
+    production_branch: str,
+    token: str,
+    client: GitHubClient,
+    legacy_policy_present: bool,
+    settings_policy_present: bool,
+    explicit_policy_input: str,
+) -> None:
+    if not legacy_policy_present or settings_policy_present:
+        return
+    if not (workspace / ".git").exists():
+        warning(
+            "Legacy Composer Sentinel policy detected but workspace is not a git repository; skipping configuration upgrade PR"
+        )
+        return
+
+    try:
+        status = run(
+            ["git", "status", "--porcelain"],
+            cwd=workspace,
+            capture_output=True,
+        )
+    except subprocess.CalledProcessError as exc:  # pragma: no cover
+        warning(f"Unable to inspect git status for configuration upgrade: {exc}")
+        return
+
+    if status.stdout.strip():
+        warning(
+            "Skipping configuration upgrade PR because workspace has uncommitted changes"
+        )
+        return
+
+    branch_check = run(
+        ["git", "ls-remote", "--heads", "origin", CONFIG_UPGRADE_BRANCH],
+        cwd=workspace,
+        capture_output=True,
+    )
+    if branch_check.stdout.strip():
+        notice(
+            "Legacy Composer Sentinel policy detected but configuration upgrade branch already exists; skipping"
+        )
+        return
+
+    current_ref_proc = run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=workspace,
+        capture_output=True,
+    )
+    current_ref_raw = (current_ref_proc.stdout or "").strip()
+    current_ref = current_ref_raw if current_ref_raw and current_ref_raw != "HEAD" else None
+
+    try:
+        run(["git", "fetch", "origin", base_branch], cwd=workspace, check=True)
+        if base_branch != production_branch:
+            run(["git", "fetch", "origin", production_branch], cwd=workspace, check=True)
+
+        run(
+            [
+                "git",
+                "checkout",
+                "-B",
+                CONFIG_UPGRADE_BRANCH,
+                f"origin/{base_branch}",
+            ],
+            cwd=workspace,
+            check=True,
+        )
+
+        configure_git_identity(workspace)
+
+        try:
+            run(
+                [
+                    "git",
+                    "mv",
+                    LEGACY_POLICY_PATH,
+                    DEFAULT_POLICY_PATH,
+                ],
+                cwd=workspace,
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            warning(f"Failed to rename legacy policy file for configuration upgrade: {exc}")
+            return
+
+        run(["git", "add", "-A"], cwd=workspace, check=True)
+        post_status = run(
+            ["git", "status", "--porcelain"],
+            cwd=workspace,
+            capture_output=True,
+        )
+        if not post_status.stdout.strip():
+            notice(
+                "Configuration upgrade branch produced no changes; skipping PR creation"
+            )
+            return
+
+        commit_message = "chore: rename composer sentinel policy file"
+        run(["git", "commit", "-m", commit_message], cwd=workspace, check=True)
+
+        push_branch(workspace, repo, CONFIG_UPGRADE_BRANCH, token)
+
+        checklist_items = [
+            "- [ ] Verify workflows reference `.github/composer-sentinel-settings.yml`.",
+        ]
+        explicit_value = explicit_policy_input.strip()
+        if explicit_value and explicit_value != DEFAULT_POLICY_PATH:
+            checklist_items.append(
+                f"- [ ] Update action inputs that still point to `{explicit_value}`."
+            )
+        checklist = "\n".join(checklist_items)
+
+        pr_body = (
+            "## Configuration upgrade\n\n"
+            "Composer Sentinel now stores repository policy at `.github/composer-sentinel-settings.yml`.\n"
+            "This PR renames the legacy `.github/composer-sentinel.yml` file to the new name so the repository can adopt the updated convention.\n\n"
+            "### Next steps\n"
+            f"{checklist}\n\n"
+            "Sentinel continues to load the legacy filename as a fallback during this migration, but the fallback will be removed in a future release.\n"
+            "Please complete the checklist and merge manually once the repository reflects the new configuration path."
+        )
+
+        ensure_pr(
+            client,
+            repo,
+            owner,
+            CONFIG_UPGRADE_BRANCH,
+            base_branch,
+            title="chore: rename Composer Sentinel policy file",
+            body=pr_body,
+        )
+        notice(
+            "Opened configuration upgrade PR to migrate Composer Sentinel policy file to .github/composer-sentinel-settings.yml"
+        )
+    except (subprocess.CalledProcessError, GitHubError) as exc:  # type: ignore[name-defined]
+        warning(f"Failed to prepare configuration upgrade PR: {exc}")
+    finally:
+        target_ref = current_ref or base_branch
+        try:
+            run(["git", "checkout", target_ref], cwd=workspace, check=True)
+        except subprocess.CalledProcessError as exc:  # pragma: no cover
+            warning(f"Failed to restore branch after configuration upgrade attempt: {exc}")
+
+
 def perform_run() -> Outcome:
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
     repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
     owner, repo_name = (repo.split("/", 1) + [""])[:2]
 
-    policy_input = (
+    raw_policy_input = (
         os.environ.get("INPUT_POLICY_PATH")
         or os.environ.get("INPUT_POLICY-PATH")
-        or ".github/composer-sentinel.yml"
+        or ""
     )
+    default_policy_candidate = (workspace / DEFAULT_POLICY_PATH).resolve()
+    legacy_policy_candidate = (workspace / LEGACY_POLICY_PATH).resolve()
+
+    if raw_policy_input:
+        policy_input = raw_policy_input
+    elif default_policy_candidate.exists():
+        policy_input = DEFAULT_POLICY_PATH
+    elif legacy_policy_candidate.exists():
+        policy_input = LEGACY_POLICY_PATH
+    else:
+        policy_input = DEFAULT_POLICY_PATH
+
     policy_path = (workspace / policy_input).resolve()
+    legacy_policy_present = legacy_policy_candidate.exists()
+    settings_policy_present = default_policy_candidate.exists()
+    using_legacy_policy = policy_input == LEGACY_POLICY_PATH
 
     policy_data: Dict[str, Any] = {}
     if policy_path.exists():
@@ -502,11 +669,24 @@ def perform_run() -> Outcome:
 
     api_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
     existing_pr_data: Optional[Dict[str, Any]] = None
+    client: Optional[GitHubClient] = None
     if api_token:
         head_ref = f"{owner}:{branch_name}"
         client = GitHubClient(
             token=api_token,
             api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+        )
+        maybe_create_configuration_upgrade_pr(
+            workspace=workspace,
+            repo=repo,
+            owner=owner,
+            base_branch=durable_base_branch,
+            production_branch=production_branch,
+            token=api_token,
+            client=client,
+            legacy_policy_present=legacy_policy_present,
+            settings_policy_present=settings_policy_present,
+            explicit_policy_input=raw_policy_input,
         )
         try:
             response = client.request(
@@ -522,6 +702,11 @@ def perform_run() -> Outcome:
                 )
         except GitHubError as exc:  # type: ignore[name-defined]
             warning(f"Failed to query existing durable PRs: {exc}")
+    else:
+        if legacy_policy_present and not settings_policy_present:
+            warning(
+                "Legacy Composer Sentinel policy detected but authentication token is unavailable; cannot open configuration upgrade PR"
+            )
 
     if existing_pr_data:
         current_pr_number = existing_pr_data.get("number")
@@ -1287,11 +1472,21 @@ def perform_run() -> Outcome:
 outcome = perform_run()
 
 workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
-policy_input = (
+raw_policy_input = (
     os.environ.get("INPUT_POLICY_PATH")
     or os.environ.get("INPUT_POLICY-PATH")
-    or ".github/composer-sentinel.yml"
+    or ""
 )
+default_policy_candidate = (workspace / DEFAULT_POLICY_PATH).resolve()
+legacy_policy_candidate = (workspace / LEGACY_POLICY_PATH).resolve()
+if raw_policy_input:
+    policy_input = raw_policy_input
+elif default_policy_candidate.exists():
+    policy_input = DEFAULT_POLICY_PATH
+elif legacy_policy_candidate.exists():
+    policy_input = LEGACY_POLICY_PATH
+else:
+    policy_input = DEFAULT_POLICY_PATH
 policy_path = (workspace / policy_input).resolve()
 policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest() if policy_path.exists() else ""
 
@@ -1363,6 +1558,8 @@ DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 DEFAULT_BRANCH_PREFIX = "deps/"
 DEFAULT_BRANCH_COMPONENT = "composer-sentinel"
 DEFAULT_PRODUCTION_BRANCH = "main"
+DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
+LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
 
 
 def minimal_yaml_load(text: str) -> Dict[str, Any]:
@@ -1476,12 +1673,22 @@ output_path = Path(os.environ.get("AUTOMERGE_REQUEST_PATH"))
 repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
 run_id = os.environ.get("GITHUB_RUN_ID", "0")
 
-policy_input = (
+workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+raw_policy_input = (
     os.environ.get("INPUT_POLICY_PATH")
     or os.environ.get("INPUT_POLICY-PATH")
-    or ".github/composer-sentinel.yml"
+    or ""
 )
-workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+default_policy_candidate = (workspace / DEFAULT_POLICY_PATH).resolve()
+legacy_policy_candidate = (workspace / LEGACY_POLICY_PATH).resolve()
+if raw_policy_input:
+    policy_input = raw_policy_input
+elif default_policy_candidate.exists():
+    policy_input = DEFAULT_POLICY_PATH
+elif legacy_policy_candidate.exists():
+    policy_input = LEGACY_POLICY_PATH
+else:
+    policy_input = DEFAULT_POLICY_PATH
 policy_path = (workspace / policy_input).resolve()
 policy_data = load_policy(policy_path)
 
@@ -1601,6 +1808,8 @@ from typing import Any, Dict, Optional
 
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
+DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
+LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
 
 
 def minimal_yaml_load(text: str) -> Dict[str, Any]:
@@ -1673,12 +1882,22 @@ def extract_production_branch(data: Dict[str, Any]) -> Optional[str]:
 repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
 run_id = os.environ.get("GITHUB_RUN_ID", "0")
 
-policy_input = (
+workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+raw_policy_input = (
     os.environ.get("INPUT_POLICY_PATH")
     or os.environ.get("INPUT_POLICY-PATH")
-    or ".github/composer-sentinel.yml"
+    or ""
 )
-workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
+default_policy_candidate = (workspace / DEFAULT_POLICY_PATH).resolve()
+legacy_policy_candidate = (workspace / LEGACY_POLICY_PATH).resolve()
+if raw_policy_input:
+    policy_input = raw_policy_input
+elif default_policy_candidate.exists():
+    policy_input = DEFAULT_POLICY_PATH
+elif legacy_policy_candidate.exists():
+    policy_input = LEGACY_POLICY_PATH
+else:
+    policy_input = DEFAULT_POLICY_PATH
 policy_path = (workspace / policy_input).resolve()
 policy_data = load_policy(policy_path)
 

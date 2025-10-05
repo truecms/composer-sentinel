@@ -4,13 +4,13 @@ Composer Sentinel is a Docker-based GitHub Action that performs security-only Co
 
 ## Terminology
 - **Source Repository**: This project (`truecms/composer-sentinel`). It contains the Sentinel action code, Docker image, documentation, and governance artifacts.
-- **Target Repository**: Any repository that consumes the Sentinel action. Target repositories host Composer applications, `.github/composer-sentinel.yml`, and the Sentinel/automerge workflows.
+- **Target Repository**: Any repository that consumes the Sentinel action. Target repositories host Composer applications, `.github/composer-sentinel-settings.yml`, and the Sentinel/automerge workflows.
 - Both docs and contracts use "consumer" and "target" interchangeably; they always refer to the Target Repository defined above.
 
 ## Why Sentinel?
 - **Security-only focus** – updates Composer dependencies only when advisories or abandoned packages are flagged.
 - **Durable security PR** – maintains a single branch (e.g. `deps/<repo>`) that is rebased from production before every lockfile change.
-- **Schema-first policy** – validates `.github/composer-sentinel.yml` against a strict JSON schema to keep documentation and runtime aligned.
+- **Schema-first policy** – validates `.github/composer-sentinel-settings.yml` against a strict JSON schema to keep documentation and runtime aligned (Sentinel still reads the legacy `.github/composer-sentinel.yml` when the new file is absent).
 - **Always green workflows** – exits zero and emits `::warning::` annotations when manual follow-up is required (merge conflicts, policy exclusions, rate limits, etc.).
 - **Observability & traceability** – appends structured summaries to the durable PR and maintains a single "unknown severity" escalation issue.
 - **Automerge & self-update** – optional entrypoints merge the security PR when checks succeed and keep consumer workflows pinned to approved versions.
@@ -30,7 +30,7 @@ src/
   self_update.py              # Keeps downstream workflows pinned to latest tag
   validate_policy.py          # Schema validation for policy YAML
 schemas/
-  policy.schema.json          # Strict schema for `.github/composer-sentinel.yml`
+  policy.schema.json          # Strict schema for `.github/composer-sentinel-settings.yml`
 templates/
   pr_body.md.tmpl             # Append-only PR body template
 .tests/
@@ -45,7 +45,7 @@ templates/
 - GitHub Actions permissions to create/update PRs, issues, workflow files, and trigger downstream pipelines (`contents: write`, `pull_requests: write`, `issues: write`, `workflows: write`).
 - Secrets (Target Repository): `SENTINEL_GIT_NAME`, `SENTINEL_GIT_EMAIL`, `COMPOSER_SENTINEL_TOKEN`, and container registry credentials `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, plus either `SENTINEL_DOCKER_PASSWORD` or `SENTINEL_DOCKER_TOKEN`.
 - Secrets/variables (Source Repository): mirror the `SENTINEL_DOCKER_*` secrets so CI workflows that build/publish the Sentinel Docker image authenticate before pulling or pushing. Do **not** commit these credentials or store them in policy files.
-- Policy requires `runtime.php.version` in `.github/composer-sentinel.yml`; declare the Composer runtime explicitly (e.g. `8.3`) so Sentinel installs/switches to the matching PHP minor before running Composer.
+- Policy requires `runtime.php.version` in `.github/composer-sentinel-settings.yml`; declare the Composer runtime explicitly (e.g. `8.3`) so Sentinel installs/switches to the matching PHP minor before running Composer.
 
 ## Container Registry Authentication
 Sentinel pulls its Docker image at runtime. To avoid anonymous registry limits and to support private registries:
@@ -54,10 +54,10 @@ Sentinel pulls its Docker image at runtime. To avoid anonymous registry limits a
 2. Store credentials as GitHub Actions secrets named `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, and `SENTINEL_DOCKER_PASSWORD` (or `SENTINEL_DOCKER_TOKEN`). Add them to both the Source Repository and every Target Repository.
 3. Workflows must reference these secrets in the `env` block (examples below). Sentinel will perform `docker login` automatically during runtime.
 4. If credentials are missing, Sentinel will emit a warning (while continuing) so teams understand rate-limit risk.
-5. Never embed registry credentials inside `.github/composer-sentinel.yml` or other committed files.
+5. Never embed registry credentials inside `.github/composer-sentinel-settings.yml` or other committed files.
 
 ## Policy Configuration
-Create `.github/composer-sentinel.yml` in each consumer repository. Key sections include:
+Create `.github/composer-sentinel-settings.yml` in each consumer repository. Key sections include:
 
 ```yaml
 mode:
@@ -135,7 +135,7 @@ Refer to `schemas/policy.schema.json` for the exhaustive list of fields. When `p
    - `.github/workflows/composer-sentinel.yml`
    - `.github/workflows/composer-sentinel-automerge.yml`
    - (optional) `.github/workflows/tests.yml` to run the contract/integration/unit suites if you vendor them.
-4. **Add `.github/composer-sentinel.yml` policy** tailored to the repository.
+4. **Add `.github/composer-sentinel-settings.yml` policy** tailored to the repository.
 5. **Trigger a dry run** via the Actions UI or manual workflow dispatch and confirm the durable PR, PR body append, and unknown severity issue appear as expected.
 
 ### Example Sentinel Workflow
@@ -164,7 +164,7 @@ jobs:
       - name: Run Composer Sentinel
         uses: truecms/composer-sentinel/actions/sentinel@v1
         with:
-          policy-path: .github/composer-sentinel.yml
+          policy-path: .github/composer-sentinel-settings.yml
         env:
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
