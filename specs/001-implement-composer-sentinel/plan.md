@@ -30,7 +30,7 @@
 - Phase 3-4: Implementation execution (manual or via tools)
 
 ## Summary
-Deliver a Docker-based GitHub Action (`sentinel` + `automerge`) that performs security-only Composer remediations via a durable security PR, validates the repository policy schema, keeps workflows green with actionable warnings, and maintains audit-ready observability (structured logs, release-notes-enriched PR tables, security-prefixed PR titles, Docker-authenticated image pulls, consolidated unknown-severity issue). Approach: single image with shared entrypoint, rebase-first branch hygiene, strict JSON Schema validation for `.github/composer-sentinel.yml`, warning-first failure handling, GitHub Actions-based registry authentication, append-only reporting surfaces, policy-driven Git author configuration (defaulting to the existing `COMPOSER_SENTINEL_TOKEN` secret), and early-exit detection when an existing durable PR is already open.
+Deliver a Docker-based GitHub Action (`sentinel` + `automerge`) that performs security-only Composer remediations via a durable security PR, validates the repository policy schema, keeps workflows green with actionable warnings, and maintains audit-ready observability (structured logs, release-notes-enriched PR tables, security-prefixed PR titles, Docker-authenticated image pulls, consolidated unknown-severity issue). Approach: single image with shared entrypoint, rebase-first branch hygiene, strict JSON Schema validation for `.github/composer-sentinel-settings.yml` (while keeping `.github/composer-sentinel.yml` backward compatible), warning-first failure handling, GitHub Actions-based registry authentication, append-only reporting surfaces, policy-driven Git author configuration (defaulting to the existing `COMPOSER_SENTINEL_TOKEN` secret), and early-exit detection when an existing durable PR is already open.
 
 ## Technical Context
 **Language/Version**: Bash (POSIX) + Python 3.11 scripts within Docker; Composer ≥ 2.8.0  
@@ -48,7 +48,7 @@ Deliver a Docker-based GitHub Action (`sentinel` + `automerge`) that performs se
 
 - [x] Security-Only Remediation: Plan confines updates to Composer advisories/abandoned packages and records exclusions in durable PR summaries.
 - [x] Durable Security PR Flow: Reuse `deps/*` branch, rebase from production before lockfile changes, never touch default branch directly.
-- [x] Policy Traceability: Schema-first validation of `.github/composer-sentinel.yml`, synchronized documentation/templates, appendable run summaries.
+- [x] Policy Traceability: Schema-first validation of `.github/composer-sentinel-settings.yml` (with legacy `.github/composer-sentinel.yml` fallback), synchronized documentation/templates, appendable run summaries.
 - [x] Always-Green Automation: Workflows exit zero with warning annotations for blockers; rollback safeguards written before implementation; Sentinel warns (instead of failing) when registry credentials are absent while explaining rate-limit impacts for Source and Target repositories and short-circuits when the durable PR already exists.
 - [x] Auditable Observability: Structured stdout + PR body tables (now including release notes and advisory links) + security-prefixed titles + container-auth status + consolidated issue ensure historical trail without reruns.
 

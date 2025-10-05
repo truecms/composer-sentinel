@@ -1,7 +1,7 @@
 # Data Model: Composer Sentinel Security Automation
 
 ## Composer Sentinel Policy
-- **Location**: `.github/composer-sentinel.yml`
+- **Location**: `.github/composer-sentinel-settings.yml` (legacy `.github/composer-sentinel.yml` remains readable for migration windows)
 - **Key Fields**:  
   - `mode.strategy` (`require|update|lock-only`) – dictates update approach.  
   - `mode.max_bump` (`patch|minor|major`) – sets version bump ceiling.  

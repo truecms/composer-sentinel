@@ -21,7 +21,7 @@
 - [X] **T007 [P]** Author failing contract test `/.tests/contract/test_unknown_severity_issue.py` that verifies issue metadata, labels, and append-only body format.
 - [X] **T008 [P]** Create integration test `/.tests/integration/test_durable_pr_flow.py` simulating a vulnerable repo to assert durable PR updates, rebase-from-production, and structured PR body tables.
 - [X] **T009 [P]** Create integration test `/.tests/integration/test_unknown_severity_escalation.py` validating consolidated issue creation/update without failing the workflow.
-- [X] **T010 [P]** Create integration test `/.tests/integration/test_policy_exclusion_documentation.py` ensuring skipped advisories are justified per `.github/composer-sentinel.yml`.
+- [X] **T010 [P]** Create integration test `/.tests/integration/test_policy_exclusion_documentation.py` ensuring skipped advisories are justified per `.github/composer-sentinel-settings.yml` (and legacy `.github/composer-sentinel.yml`).
 - [X] **T011 [P]** Create integration test `/.tests/integration/test_renovate_guard.py` asserting warn/block behaviour when Renovate signals are detected.
 - [X] **T012** Implement sentinel run orchestration in `src/sentinel.sh` (arg parsing, composer audit invocation, durable PR setup) to satisfy contract and integration tests.
 - [X] **T013** Add composer audit parsing, policy enforcement, and rollback safeguards in `src/sentinel.sh`, ensuring security-only updates and zero-exit warnings.
@@ -58,7 +58,7 @@
 - [X] **T041** Implement registry authentication helper (e.g., `src/docker_auth.sh`) that reads `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, and `SENTINEL_DOCKER_PASSWORD`/`SENTINEL_DOCKER_TOKEN`, performing `docker login` before image pulls and sanitising logs.
 - [X] **T042** Wire registry authentication into `entrypoint.sh`/workflow invocation paths so both Source and Target repositories attempt login prior to pulling the Sentinel image, emitting structured warnings on failure.
 - [X] **T043** Update documentation (`README.md`, `specs/001-implement-composer-sentinel/quickstart.md`, workflow examples) with Source/Target terminology and Docker registry configuration instructions emphasising GitHub secrets over policy files.
-- [X] **T044 [P]** Extend policy/unit tests (`/.tests/unit/test_policy_validator.py`) and fixtures to require `runtime.php.version` in `.github/composer-sentinel.yml`, covering invalid/missing values and ensuring schema alignment.
+- [X] **T044 [P]** Extend policy/unit tests (`/.tests/unit/test_policy_validator.py`) and fixtures to require `runtime.php.version` in `.github/composer-sentinel-settings.yml`, covering invalid/missing values and ensuring schema alignment.
 - [X] **T045 [P]** Add integration test `/.tests/integration/test_runtime_php_version.py` that supplies a policy YAML with `runtime.php.version` (e.g., 8.3) and asserts all Sentinel composer invocations run under that PHP minor version regardless of composer.json contents.
 - [X] **T046** Update `schemas/policy.schema.json`, `validate_policy.py`, and related documentation to include the `runtime.php` block (version, optional extensions), marking `runtime.php.version` as required and documenting fallback behaviour when omitted.
 - [X] **T047** Refactor `src/sentinel.sh` (and helpers) to consume `runtime.php.version`, install/switch to the requested PHP interpreter before any composer commands, and remove reliance on composer.json/composer.lock detection except as a fallback when policy does not specify a version.

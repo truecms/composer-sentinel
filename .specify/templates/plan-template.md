@@ -51,7 +51,7 @@
       exclusions in the durable PR with policy references.
 - [ ] Durable Security PR Flow: Plan keeps all work on the durable security PR branch and rebases from the
       production branch before applying updates.
-- [ ] Policy Traceability: Plan updates `.github/composer-sentinel.yml`, the schema, and related documentation
+- [ ] Policy Traceability: Plan updates `.github/composer-sentinel-settings.yml` (and legacy `.github/composer-sentinel.yml` during migration), the schema, and related documentation
       together and records policy decisions in generated outputs.
 - [ ] Always-Green Automation: Plan maintains zero-exit workflows by mapping blockers to warnings and recovery
       steps instead of failing CI.

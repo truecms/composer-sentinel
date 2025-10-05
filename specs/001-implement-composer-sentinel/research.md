@@ -12,7 +12,7 @@
   - Merge-from-production each run — increases merge noise and complicates auto-merge safety checks.
   - Force-push without sync — risks diverging from deployed code and violating Constitution II.
 
-## Decision: Treat `.github/composer-sentinel.yml` as source of truth validated by JSON Schema
+## Decision: Treat `.github/composer-sentinel-settings.yml` as source of truth (legacy `.github/composer-sentinel.yml` remains backward compatible) validated by JSON Schema
 - **Rationale**: Constitution III requires schema validation and synchronized documentation; JSON Schema (draft 2020-12) already described in spec and supports strict `additionalProperties: false` enforcement.
 - **Alternatives Considered**:
   - Manual YAML parsing without schema — risks drift between code and policy documentation.

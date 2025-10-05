@@ -92,7 +92,7 @@ def test_sentinel_respects_policy_pr_base(tmp_path):
     subprocess.run(["git", "push", "origin", "renovate"], check=True, cwd=workspace, env=env)
     subprocess.run(["git", "checkout", "production"], check=True, cwd=workspace, env=env)
 
-    policy = workspace / ".github" / "composer-sentinel.yml"
+    policy = workspace / ".github" / "composer-sentinel-settings.yml"
     policy.parent.mkdir(parents=True)
     policy.write_text(
         "\n".join(
@@ -125,7 +125,7 @@ def test_sentinel_respects_policy_pr_base(tmp_path):
         "GITHUB_WORKSPACE": str(workspace),
         "GITHUB_REPOSITORY": "test/example",
         "GITHUB_RUN_ID": "123456",
-        "INPUT_POLICY_PATH": ".github/composer-sentinel.yml",
+        "INPUT_POLICY_PATH": ".github/composer-sentinel-settings.yml",
         "GITHUB_OUTPUT": str(output_path),
         "SENTINEL_SKIP_RUNTIME_INSTALL": "true",
     }
