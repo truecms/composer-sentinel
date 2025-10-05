@@ -943,7 +943,7 @@ Inspired by [Renovate](https://docs.renovatebot.com/). Renovate is great for gen
 
 ## quick start
 
-1. Add `.github/composer-sentinel-settings.yml` from the example in this repo. The file is self-documented with YAML comments (the action still accepts `.github/composer-sentinel.yml` if you are migrating an existing repository).
+1. Add `.github/composer-sentinel-settings.yml` in the target repository by copying `examples/composer-sentinel-settings.yml` from this repo. The file is self-documented with YAML comments (the action still accepts `.github/composer-sentinel.yml` if you are migrating an existing repository).
 2. Add the two example workflows:
    - `.github/workflows/composer-sentinel.yml`
    - `.github/workflows/composer-sentinel-automerge.yml`
