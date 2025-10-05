@@ -3,9 +3,9 @@ description: "Fast-forward durable PR base from production branch."
 author: "truecms"
 inputs:
   policy-path:
-    description: "Path to the composer-sentinel policy file."
+    description: "Path to the composer-sentinel policy file (defaults to .github/composer-sentinel-settings.yml)."
     required: false
-    default: ".github/composer-sentinel.yml"
+    default: ".github/composer-sentinel-settings.yml"
   production-branch:
     description: "Override production branch for sync (optional)."
     required: false

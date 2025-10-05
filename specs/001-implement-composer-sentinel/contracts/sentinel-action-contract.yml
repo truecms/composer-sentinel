@@ -29,7 +29,7 @@ paths:
                   description: "GitHub Actions run identifier"
                 policy_path:
                   type: string
-                  description: "Path to .github/composer-sentinel.yml"
+                  description: "Path to .github/composer-sentinel-settings.yml (legacy .github/composer-sentinel.yml accepted during migration)"
                 production_branch:
                   type: string
                   description: "Branch to sync before updates"

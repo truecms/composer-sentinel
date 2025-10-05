@@ -1,7 +1,7 @@
 {
   "repo": "truecms/example",
   "run_id": "2002",
-  "policy_path": ".github/composer-sentinel.yml",
+  "policy_path": ".github/composer-sentinel-settings.yml",
   "production_branch": "main",
   "durable_pr": {
     "branch": "deps/security",

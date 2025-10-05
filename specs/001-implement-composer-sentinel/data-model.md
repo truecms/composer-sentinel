@@ -6,7 +6,7 @@
   - `run_id` (string, GitHub run identifier)
   - `timestamp` (ISO-8601)
   - `composer_version` (semver, MUST be ≥ 2.8.0)
-  - `policy_hash` (SHA256 of `.github/composer-sentinel.yml`)
+  - `policy_hash` (SHA256 of `.github/composer-sentinel-settings.yml` or the legacy `.github/composer-sentinel.yml` when still present)
   - `advisories_resolved` (array<AdvisoryResolution>)
   - `advisories_skipped` (array<SkippedAdvisory>)
   - `unknown_severity` (array<UnknownSeverityItem>)

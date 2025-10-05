@@ -14,7 +14,7 @@
 4. Dedicated automation user (service account) added to the repository with write permissions; its username/email recorded for Sentinel.
 
 ## Setup Steps
-1. **Install policy file**: Copy `.github/composer-sentinel.yml` template from this repo, adjust `mode`, `filters`, `branch_prefix`, escalation metadata, and populate the new `production` and `git.actor` blocks:
+1. **Install policy file**: Copy `.github/composer-sentinel-settings.yml` template from this repo (legacy `.github/composer-sentinel.yml` remains supported during migration), adjust `mode`, `filters`, `branch_prefix`, escalation metadata, and populate the new `production` and `git.actor` blocks:
    ```yaml
    production:
      branch: main

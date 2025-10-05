@@ -25,7 +25,7 @@ docker run --rm \
   -e SENTINEL_GIT_EMAIL \
   -v "$PWD":/workspace \
   -w /workspace composer-sentinel:dev \
-  /entrypoint.sh sentinel .github/composer-sentinel.yml false
+  /entrypoint.sh sentinel .github/composer-sentinel-settings.yml false
 ```
 - Inspect `audit.json`, `audit_after.json`, and `.pr-body.md` in the workspace to verify updates.
 - Confirm that runtime stays under five minutes; if not, observe the consolidated issue update text in logs.
@@ -49,7 +49,7 @@ docker run --rm \
   -e GITHUB_REPOSITORY \
   -v "$PWD":/workspace \
   -w /workspace composer-sentinel:dev \
-  /entrypoint.sh automerge .github/composer-sentinel.yml
+  /entrypoint.sh automerge .github/composer-sentinel-settings.yml
 ```
 - Verify combined status fetch, merge attempt, and handling of protections in the logs.
 

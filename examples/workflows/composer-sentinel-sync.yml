@@ -29,6 +29,6 @@ jobs:
       - name: Fast-forward pr.base from production.branch
         uses: ./.github/actions/composer-sentinel/actions/sync
         with:
-          policy-path: .github/composer-sentinel.yml
+          policy-path: .github/composer-sentinel-settings.yml
         env:
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}

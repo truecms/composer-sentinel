@@ -83,7 +83,7 @@ truecms/composer-sentinel/
 
 ## policy file
 
-Path in consumer repos: `.github/composer-sentinel.yml`
+Path in consumer repos: `.github/composer-sentinel-settings.yml` (legacy `.github/composer-sentinel.yml` remains supported as a fallback)
 
 ```yaml
 # Composer Sentinel policy
@@ -324,7 +324,7 @@ author: "truecms"
 inputs:
   config-path:
     description: "Path to repo policy"
-    default: ".github/composer-sentinel.yml"
+    default: ".github/composer-sentinel-settings.yml"
   strict:
     description: "Fail step when policy is missing or invalid"
     default: "false"
@@ -346,7 +346,7 @@ author: "truecms"
 inputs:
   config-path:
     description: "Path to repo policy"
-    default: ".github/composer-sentinel.yml"
+    default: ".github/composer-sentinel-settings.yml"
 runs:
   using: "docker"
   image: "../../Dockerfile"
@@ -395,7 +395,7 @@ ENTRYPOINT ["/entrypoint.sh"]
 set -euo pipefail
 
 MODE="${1:-sentinel}"                   # sentinel | automerge
-CONFIG_PATH="${2:-.github/composer-sentinel.yml}"
+CONFIG_PATH="${2:-.github/composer-sentinel-settings.yml}"
 STRICT="${3:-false}"
 
 # Pretty errors
@@ -789,7 +789,7 @@ jobs:
       - name: check for security updates and create a PR
         uses: truecms/composer-sentinel/actions/sentinel@v1
         with:
-          config-path: .github/composer-sentinel.yml
+          config-path: .github/composer-sentinel-settings.yml
           strict: "false"
 ```
 
@@ -815,7 +815,7 @@ jobs:
       - name: auto-merge sentinel PRs if green
         uses: truecms/composer-sentinel/actions/automerge@v1
         with:
-          config-path: .github/composer-sentinel.yml
+          config-path: .github/composer-sentinel-settings.yml
 ```
 
 > GitHub schedules are UTC and run on the default branch. If you want a stable Melbourne time across daylight saving, add two cron expressions that cover both offsets.
@@ -916,7 +916,7 @@ jobs:
       image: ghcr.io/truecms/composer-sentinel:1.0.0
     steps:
       - uses: actions/checkout@v4
-      - run: /entrypoint.sh sentinel .github/composer-sentinel.yml false
+      - run: /entrypoint.sh sentinel .github/composer-sentinel-settings.yml false
 ```
 
 ### option 1 vs option 2
@@ -943,7 +943,7 @@ Inspired by [Renovate](https://docs.renovatebot.com/). Renovate is great for gen
 
 ## quick start
 
-1. Add `.github/composer-sentinel.yml` from the example in this repo. The file is self-documented with YAML comments.
+1. Add `.github/composer-sentinel-settings.yml` from the example in this repo. The file is self-documented with YAML comments (the action still accepts `.github/composer-sentinel.yml` if you are migrating an existing repository).
 2. Add the two example workflows:
    - `.github/workflows/composer-sentinel.yml`
    - `.github/workflows/composer-sentinel-automerge.yml`

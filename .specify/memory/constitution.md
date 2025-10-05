@@ -23,7 +23,7 @@ Follow-up TODOs: Highlight required test commands and change log workflow in con
 
 ### I. Security-Only Remediation
 - MUST limit automated Composer changes to vulnerabilities reported by `composer audit` or abandoned-package signals that can be resolved automatically.
-- MUST surface any policy exclusion that leaves a vulnerability unpatched in the PR body with a justification sourced from `.github/composer-sentinel.yml`.
+- MUST surface any policy exclusion that leaves a vulnerability unpatched in the PR body with a justification sourced from `.github/composer-sentinel-settings.yml` (or the legacy `.github/composer-sentinel.yml` until migration completes).
 - MUST create or update the consolidated "unknown severity" issue before treating advisories with `severity: null` as handled.
 
 Rationale: The project exists to remediate security risk without widening scope; every change must be defensible as a security intervention.
@@ -36,7 +36,7 @@ Rationale: The project exists to remediate security risk without widening scope;
 Rationale: A single, continually updated PR keeps reviewers focused, preserves audit history, and prevents accidental direct pushes to protected branches.
 
 ### III. Policy Traceability
-- MUST treat `.github/composer-sentinel.yml` as the canonical policy, validating it against the repository schema before each run.
+- MUST treat `.github/composer-sentinel-settings.yml` as the canonical policy, validating it against the repository schema before each run (and accept `.github/composer-sentinel.yml` while migration overlap persists).
 - MUST document policy-driven decisions in machine-readable PR body sections, including advisories skipped, updated, or blocked.
 - MUST evolve the policy schema and reference documentation in the same pull request when behavior changes.
 
@@ -74,10 +74,11 @@ Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` a
 - `/specs/[feature]/spec.md` MUST capture business intent without prescribing implementation, and every ambiguity MUST be marked before planning begins.
 - `/specs/[feature]/plan.md` MUST perform an initial Constitution Check that confirms alignment with all five principles before any research tasks proceed.
 - Tests generated from `/specs/[feature]/plan.md` and `/specs/[feature]/contracts/` MUST be written and allowed to fail before implementation (strict TDD).
-- Task plans MUST schedule updates to `.github/composer-sentinel.yml`, PR templates, and issue templates whenever behaviors change.
+- Task plans MUST schedule updates to `.github/composer-sentinel-settings.yml` (including the legacy `.github/composer-sentinel.yml` when still present), PR templates, and issue templates whenever behaviors change.
 - Any change that affects automation outputs MUST include updated fixtures or golden files demonstrating the new behavior.
 - `CHANGELOG.md` MUST receive a new semantically versioned entry (newest first, starting at 1.0.0 and incrementing with every completed feature or change) for every merged implementation; contributors MUST update it as part of the feature completion workflow.
 - Before opening or updating a pull request, contributors MUST run the full local regression suite (`pytest .tests/unit`, `pytest .tests/integration`, `bats .tests/contract`, `bash .tests/perf/test_large_lockfile.sh`) and record the commands and outcomes in the PR description.
+- Pull requests MUST be created via the GitHub CLI (`gh pr create`) or the gh MCP integration after the branch is pushed; manual GitHub UI creation is disallowed for constitutionally-governed changes.
 - Every user request handled by the assistant MUST be captured in `CHANGELOG.md`, incrementing versions sequentially (`1.0.0` through `1.0.9`, then `1.1.0`, etc.), with the newest entry at the top and the logged description referencing the handled request.
 
 ## Governance

@@ -18,7 +18,7 @@
    → Observability + policy updates captured? If not: WARN "Add traceability tasks"
 4. Generate tasks by category:
    → Security PR Maintenance: branch sync, composer audit runs, durable PR updates
-   → Policy & Schema: `.github/composer-sentinel.yml`, JSON schema, templates
+   → Policy & Schema: `.github/composer-sentinel-settings.yml` (legacy `.github/composer-sentinel.yml` when migrating), JSON schema, templates
    → Tests: contract, integration, regression (must fail first)
    → Core Automation: sentinel/auto-merge logic, GitHub API integrations
    → Observability & Reporting: logging, annotations, issue automation
