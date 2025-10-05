@@ -298,11 +298,19 @@ def maybe_create_configuration_upgrade_pr(
         warning(f"Unable to inspect git status for configuration upgrade: {exc}")
         return
 
-    if status.stdout.strip():
+    uncommitted_lines = [line for line in status.stdout.splitlines() if line.strip()]
+    tracked_changes = [line for line in uncommitted_lines if not line.startswith("?? ")]
+
+    if tracked_changes:
         warning(
             "Skipping configuration upgrade PR because workspace has uncommitted changes"
         )
         return
+
+    if uncommitted_lines and not tracked_changes:
+        notice(
+            "Ignoring untracked files while preparing configuration upgrade PR"
+        )
 
     branch_check = run(
         ["git", "ls-remote", "--heads", "origin", CONFIG_UPGRADE_BRANCH],
@@ -357,13 +365,14 @@ def maybe_create_configuration_upgrade_pr(
             warning(f"Failed to rename legacy policy file for configuration upgrade: {exc}")
             return
 
-        run(["git", "add", "-A"], cwd=workspace, check=True)
         post_status = run(
             ["git", "status", "--porcelain"],
             cwd=workspace,
             capture_output=True,
         )
-        if not post_status.stdout.strip():
+        post_lines = [line for line in post_status.stdout.splitlines() if line.strip()]
+        post_tracked_changes = [line for line in post_lines if not line.startswith("?? ")]
+        if not post_tracked_changes:
             notice(
                 "Configuration upgrade branch produced no changes; skipping PR creation"
             )
