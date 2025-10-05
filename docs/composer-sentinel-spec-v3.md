@@ -766,7 +766,14 @@ fi
 name: composer sentinel
 on:
   schedule:
-    - cron: "10 18 * * 1-5"   # UTC schedule. See README for DST notes.
+    - cron: "0 16 * * WED"  # 02:00 AEST Thursday
+    - cron: "0 17 * * WED"  # 03:00 AEST Thursday
+    - cron: "0 18 * * WED"  # 04:00 AEST Thursday
+    - cron: "0 19 * * WED"  # 05:00 AEST Thursday
+    - cron: "0 20 * * WED"  # 06:00 AEST Thursday
+    - cron: "0 19 * * SUN"  # 05:00 AEST Monday
+    - cron: "0 19 * * MON"  # 05:00 AEST Tuesday
+    - cron: "0 19 * * TUE"  # 05:00 AEST Wednesday
   workflow_dispatch:
 
 permissions:
@@ -801,7 +808,22 @@ jobs:
 name: composer sentinel auto-merge
 on:
   schedule:
-    - cron: "25 19 * * 1-5"
+    - cron: "30 16 * * WED"  # 02:30 AEST Thursday
+    - cron: "0 17 * * WED"   # 03:00 AEST Thursday
+    - cron: "30 17 * * WED"  # 03:30 AEST Thursday
+    - cron: "0 18 * * WED"   # 04:00 AEST Thursday
+    - cron: "30 18 * * WED"  # 04:30 AEST Thursday
+    - cron: "0 19 * * WED"   # 05:00 AEST Thursday
+    - cron: "30 19 * * WED"  # 05:30 AEST Thursday
+    - cron: "0 20 * * WED"   # 06:00 AEST Thursday
+    - cron: "30 20 * * WED"  # 06:30 AEST Thursday
+    - cron: "0 21 * * WED"   # 07:00 AEST Thursday
+    - cron: "30 19 * * SUN"  # 05:30 AEST Monday
+    - cron: "0 20 * * SUN"   # 06:00 AEST Monday
+    - cron: "30 19 * * MON"  # 05:30 AEST Tuesday
+    - cron: "0 20 * * MON"   # 06:00 AEST Tuesday
+    - cron: "30 19 * * TUE"  # 05:30 AEST Wednesday
+    - cron: "0 20 * * TUE"   # 06:00 AEST Wednesday
   workflow_dispatch:
 
 permissions:
