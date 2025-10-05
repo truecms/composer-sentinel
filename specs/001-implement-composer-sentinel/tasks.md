@@ -82,6 +82,7 @@
 - [X] **T061** Update PR body generation (`src/render_pr.py`, `templates/pr_body.md.tmpl`) so the durable PR history mirrors the GitHub summary, including the new CVE and reported columns, Drupal severity annotations, advisory hyperlinks, and dedicated tables for skipped and manual-review advisories.
 - [X] **T062** Refresh supporting docs (`specs/001-implement-composer-sentinel/spec.md`, `specs/001-implement-composer-sentinel/data-model.md`, `docs/composer-sentinel-spec-v3.md`, and template inline comments) to capture the enriched advisory metadata requirements, uniform summary/PR columns, and Drupal risk-level parsing expectations.
 - [X] **T063** Add/update automated coverage (e.g., `/.tests/integration/test_durable_pr_flow.py`, `/.tests/integration/test_policy_exclusion_documentation.py`, `/.tests/integration/test_unknown_severity_escalation.py`) validating advisory metadata propagation, Drupal severity extraction, and rendering of the enhanced summary/PR tables including skipped and manual-review entries.
+- [X] **T064** Collapse duplicate advisory tables into a single remediation table with merged version column, update `src/sentinel.sh` and `src/render_pr.py` to emit policy/manual review sections as narratives, and align specifications/documentation.
 
 ## Dependencies
 - Tests (T005–T011) MUST exist and fail before corresponding implementation tasks (T012–T022).

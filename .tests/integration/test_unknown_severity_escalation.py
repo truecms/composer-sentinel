@@ -36,4 +36,5 @@ def test_unknown_severity_escalation_creates_consolidated_issue(tmp_path):
 
     summary_text = summary_path.read_text(encoding="utf-8")
     assert "### Manual Review Required" in summary_text
-    assert "| Package | Advisory | CVE | Recommended | Reported | Drupal Risk | Notes |" in summary_text
+    assert "vendor/legacy-lib: GHSA-1111-2222-3333" in summary_text
+    assert "recommended manual" in summary_text

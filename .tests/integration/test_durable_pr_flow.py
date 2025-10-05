@@ -43,4 +43,4 @@ def test_durable_pr_flow_updates_branch_and_summary(tmp_path):
     assert "skipped" in pr_tables
 
     summary_text = summary_path.read_text(encoding="utf-8")
-    assert "| Package | Advisory | CVE | From | To | Severity | Reported |" in summary_text
+    assert "| Package | Advisory | CVE | Version | Severity | Reported |" in summary_text

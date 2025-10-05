@@ -70,14 +70,14 @@ truecms/composer-sentinel/
 - `.tests/perf/test_large_lockfile.sh` executes a high-volume Sentinel run (2,000 advisories) and fails if runtime exceeds the ten minute SLO, providing a repeatable performance guardrail.
 - `.github/workflows/tests.yml` runs contract, integration, unit, and performance checks on every push/PR so CI catches regressions before release.
 - Sentinel now requires `runtime.php.version` in policy. The Docker image ships PHP 8.2, 8.3, and 8.4 and switches the interpreter with `update-alternatives`; when policy omits the runtime Sentinel falls back to Composer’s platform config.
-- Sentinel captures dependency update metadata (from → to, advisories, Packagist metadata) and renders a `Dependency Updates` table with release notes links in the durable PR body.
+- Sentinel captures dependency update metadata (from → to, advisories, Packagist metadata) and folds it into a single remediation table in the durable PR body, pairing each package with advisory links, CVE references, severity, and reported timestamps while dropping the separate dependency update grid.
 - Durable PR titles are normalised to the `sec: package -> version` convention and `render_pr.py` warns when the live title diverges.
 - Automerge raises or updates a labelled GitHub issue whenever merge conflicts block the durable PR—even in force mode—so operators can resolve conflicts without hunting through logs.
 - Entry points attempt Docker registry authentication up-front using `SENTINEL_DOCKER_*` secrets (both Source and Target repos). Missing credentials surface as warnings rather than hard failures.
 
 ### Implementation updates (2025-10-04)
-- GitHub Action summaries and durable PR bodies now share enriched advisory tables with uniform headers ("Advisory", "Package", "Reported", "Risk/Severity", "Resolution"). CVE and GHSA identifiers hyperlink to the resolved `advisory_url`, `reported_at` values surface publication timestamps, and Drupal risk labels fill the severity column whenever Composer omits `severity`.
-- New "Policy exclusions" and "Manual review required" tables match the Action summary layout so skipped or unknown-severity advisories carry the same metadata across reporting surfaces.
+- GitHub Action summaries and durable PR bodies now share a single remediation table with headers (`Package`, `Advisory`, `CVE`, `Version`, `Severity`, `Reported`). CVE and GHSA identifiers hyperlink to the resolved `advisory_url`, `reported_at` values surface publication timestamps, and Drupal risk labels fill the severity column whenever Composer omits `severity`.
+- Policy exclusions and manual review advisories move to narrative sections beneath the remediation table so the summary contains only one table while still surfacing justification, recommended versions, and Drupal risk details.
 
 ---
 

@@ -16,7 +16,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
-from release_notes import ReleaseNotes, resolve_release_notes
 
 ResolvedEntry = Dict[str, str]
 SkippedEntry = Dict[str, str]
@@ -334,83 +333,64 @@ def build_pr_tables(
     resolved_rows = []
     for entry in resolved:
         package = entry.get("package", "") or ""
+        from_version = entry.get("from_version", "") or ""
+        to_version = entry.get("to_version", "") or ""
+        if from_version and to_version:
+            version_display = f"{from_version} → {to_version}"
+        elif to_version:
+            version_display = f"→ {to_version}"
+        elif from_version:
+            version_display = str(from_version)
+        else:
+            version_display = "n/a"
         resolved_rows.append(
             [
                 format_package(package),
                 format_advisory(entry),
                 format_cve(entry) or "n/a",
-                entry.get("from_version", "") or "",
-                entry.get("to_version", "") or "",
+                version_display,
                 format_severity(entry),
                 format_reported(entry) or "n/a",
-                entry.get("rationale", "") or "",
             ]
         )
 
-    skipped_rows = []
+    skipped_lines: List[str] = []
     for entry in skipped:
         package = entry.get("package", "") or ""
-        skipped_rows.append(
-            [
-                format_package(package),
-                format_advisory(entry),
-                format_cve(entry) or "n/a",
-                str(entry.get("reason", "")).replace("_", " ").replace("-", " ").strip().capitalize()
-                or "Policy exclusion",
-                format_reported(entry) or "n/a",
-                entry.get("justification", "") or "",
-            ]
+        advisory_value = format_advisory(entry)
+        cve_value = format_cve(entry) or "n/a"
+        reason_value = (
+            str(entry.get("reason", ""))
+            .replace("_", " ")
+            .replace("-", " ")
+            .strip()
+            or "Policy exclusion"
+        )
+        reason_value = reason_value.capitalize() if reason_value else "Policy exclusion"
+        reported_value = format_reported(entry) or "n/a"
+        justification_value = entry.get("justification", "") or "n/a"
+        skipped_lines.append(
+            f"- {format_package(package)}: {advisory_value} ({cve_value}) — {reason_value}; "
+            f"reported {reported_value}; justification: {justification_value}"
         )
 
-    unknown_rows = []
+    unknown_lines: List[str] = []
     for entry in unknown:
         package = entry.get("package", "") or ""
-        unknown_rows.append(
-            [
-                format_package(package),
-                format_advisory(entry),
-                format_cve(entry) or "n/a",
-                entry.get("recommended", "") or "",
-                format_reported(entry) or "n/a",
-                entry.get("drupal_risk", "") or "n/a",
-                entry.get("notes", "") or "Needs review",
-            ]
+        advisory_value = format_advisory(entry)
+        cve_value = format_cve(entry) or "n/a"
+        recommended_value = (
+            entry.get("recommended", "")
+            or entry.get("recommended_version", "")
+            or "manual"
         )
-
-    dependency_rows: List[List[str]] = []
-    if dependency_updates:
-        for item in dependency_updates:
-            package = item.get("package", "")
-            from_version = item.get("from_version", "")
-            to_version = item.get("to_version", "")
-            advisories = item.get("advisories") or []
-            if isinstance(advisories, list):
-                advisory_str = ", ".join(str(value) for value in advisories if value)
-            else:
-                advisory_str = str(advisories)
-            metadata = item.get("packagist") if isinstance(item.get("packagist"), dict) else {}
-            notes = resolve_release_notes(
-                package=package,
-                from_version=str(from_version),
-                to_version=str(to_version),
-                metadata=metadata,
-            )
-            fallback_url = item.get("packagist_url") if isinstance(item.get("packagist_url"), str) else ""
-            url = notes.url or fallback_url
-            highlight = notes.highlight or f"{package} {from_version} → {to_version}"
-            if url:
-                release_notes_cell = f"[{highlight}]({url})"
-            else:
-                release_notes_cell = highlight
-            dependency_rows.append(
-                [
-                    package,
-                    str(from_version),
-                    str(to_version),
-                    advisory_str,
-                    release_notes_cell,
-                ]
-            )
+        reported_value = format_reported(entry) or "n/a"
+        drupal_risk_value = entry.get("drupal_risk", "") or "n/a"
+        notes_value = entry.get("notes", "") or "Needs review"
+        unknown_lines.append(
+            f"- {format_package(package)}: {advisory_value} ({cve_value}) — recommended {recommended_value}; "
+            f"reported {reported_value}; Drupal risk: {drupal_risk_value}; notes: {notes_value}"
+        )
 
     tables: Dict[str, str] = {
         "resolved": _render_table(
@@ -418,43 +398,23 @@ def build_pr_tables(
                 "Package",
                 "Advisory",
                 "CVE",
-                "From",
-                "To",
+                "Version",
                 "Severity",
                 "Reported",
-                "Notes",
             ],
             resolved_rows,
         ),
-        "skipped": _render_table(
-            [
-                "Package",
-                "Advisory",
-                "CVE",
-                "Reason",
-                "Reported",
-                "Justification",
-            ],
-            skipped_rows,
-        ),
-        "unknown": _render_table(
-            [
-                "Package",
-                "Advisory",
-                "CVE",
-                "Recommended",
-                "Reported",
-                "Drupal Risk",
-                "Notes",
-            ],
-            unknown_rows,
-        ),
     }
 
-    tables["dependency_updates"] = _render_table(
-        ["Package", "From", "To", "Advisories", "Release Notes"],
-        dependency_rows,
-    )
+    if skipped_lines:
+        tables["skipped"] = "\n".join(["### Policy Exclusions", *skipped_lines])
+    else:
+        tables["skipped"] = ""
+
+    if unknown_lines:
+        tables["unknown"] = "\n".join(["### Manual Review Required", *unknown_lines])
+    else:
+        tables["unknown"] = ""
 
     return tables
 
@@ -483,17 +443,22 @@ def render_run_section(
 
     ts = timestamp or datetime.now(tz=timezone.utc).replace(microsecond=0).isoformat()
 
-    lines: List[str] = [
-        f"## Sentinel Run {run_id} ({ts})",
-        "",
-        tables.get("dependency_updates", ""),
-        "",
-        tables.get("resolved", ""),
-        "",
-        tables.get("skipped", ""),
-        "",
-        tables.get("unknown", ""),
-    ]
+    lines: List[str] = [f"## Sentinel Run {run_id} ({ts})", ""]
+
+    resolved_table = tables.get("resolved", "")
+    if resolved_table:
+        lines.append(resolved_table)
+        lines.append("")
+
+    skipped_section = tables.get("skipped", "")
+    if skipped_section:
+        lines.append(skipped_section)
+        lines.append("")
+
+    unknown_section = tables.get("unknown", "")
+    if unknown_section:
+        lines.append(unknown_section)
+        lines.append("")
 
     annotations_list = [item for item in annotations if item]
     warnings_list = [item for item in warnings if item]
@@ -544,12 +509,11 @@ class _UpdateArgs:
 def _render_table(headers: List[str], rows: List[List[str]]) -> str:
     """Create a markdown table from the provided rows."""
 
+    if not rows:
+        return ""
+
     header_line = "| " + " | ".join(headers) + " |"
     separator_line = "| " + " | ".join(["---"] * len(headers)) + " |"
-
-    if not rows:
-        rows = [["None"] + [""] * (len(headers) - 1)]
-
     rendered_rows = ["| " + " | ".join(str(value) for value in row) + " |" for row in rows]
     return "\n".join([header_line, separator_line, *rendered_rows])
 
