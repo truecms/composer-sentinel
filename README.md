@@ -135,7 +135,7 @@ Refer to `schemas/policy.schema.json` for the exhaustive list of fields. When `p
    - `.github/workflows/composer-sentinel.yml`
    - `.github/workflows/composer-sentinel-automerge.yml`
    - (optional) `.github/workflows/tests.yml` to run the contract/integration/unit suites if you vendor them.
-4. **Add `.github/composer-sentinel-settings.yml` policy** tailored to the repository.
+4. **Add `.github/composer-sentinel-settings.yml` policy** tailored to the repository (copy `examples/composer-sentinel-settings.yml` into place and adjust as needed).
 5. **Trigger a dry run** via the Actions UI or manual workflow dispatch and confirm the durable PR, PR body append, and unknown severity issue appear as expected.
 
 ### Example Sentinel Workflow
