@@ -40,8 +40,18 @@ def test_append_run_section_preserves_existing_history():
     assert combined.count("##") == 2
 
 
-def test_build_pr_tables_inserts_placeholder_when_empty():
+def test_build_pr_tables_returns_empty_sections_when_no_entries():
     tables = render_pr.build_pr_tables([], [], [])
 
-    for key in ("resolved", "skipped", "unknown"):
-        assert "None" in tables[key]
+    assert tables["resolved"] == ""
+    assert tables["skipped"] == ""
+    assert tables["unknown"] == ""
+
+    section = render_pr.render_run_section(
+        run_id="123",
+        timestamp="2025-10-05T00:00:00Z",
+        tables=tables,
+    )
+
+    # When no advisory data exists the run section should only contain the header.
+    assert section.strip() == "## Sentinel Run 123 (2025-10-05T00:00:00Z)"
