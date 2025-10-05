@@ -1,15 +1,15 @@
 <!--
 Sync Impact Report
-Version change: 1.1.0 → 1.2.0
+Version change: 1.2.0 → 1.3.0
 Modified principles (old → new):
-- Development Workflow & Quality Gates: Added mandatory CHANGELOG update policy.
+- Development Workflow & Quality Gates: Added mandatory pre-PR local test execution requirement.
 Added sections: None
 Removed sections: None
 Templates requiring updates:
 - ✅ .specify/templates/plan-template.md
 - ✅ .specify/templates/spec-template.md
 - ✅ .specify/templates/tasks-template.md
-Follow-up TODOs: Ensure templates remind contributors to update CHANGELOG entries.
+Follow-up TODOs: Highlight required test commands in contributor onboarding materials.
 -->
 # Composer Sentinel Constitution
 
@@ -77,6 +77,7 @@ Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` a
 - Task plans MUST schedule updates to `.github/composer-sentinel.yml`, PR templates, and issue templates whenever behaviors change.
 - Any change that affects automation outputs MUST include updated fixtures or golden files demonstrating the new behavior.
 - `CHANGELOG.md` MUST receive a new semantically versioned entry (newest first, starting at 1.0.0 and incrementing with every completed feature or change) for every merged implementation; contributors MUST update it as part of the feature completion workflow.
+- Before opening or updating a pull request, contributors MUST run the full local regression suite (`pytest .tests/unit`, `pytest .tests/integration`, `bats .tests/contract`, `bash .tests/perf/test_large_lockfile.sh`) and record the commands and outcomes in the PR description.
 
 ## Governance
 
@@ -90,4 +91,4 @@ Composer Sentinel is delivered as a Docker-based GitHub Action with `sentinel` a
 5. All dependent templates and runtime guidance MUST be updated within the same PR as the constitution change.
 6. Never change `docs/composer-sentinel-spec-v3.md` file unless explicitly asked by the user.
 
-**Version**: 1.2.0 | **Ratified**: 2025-09-27 | **Last Amended**: 2025-10-03
+**Version**: 1.3.0 | **Ratified**: 2025-09-27 | **Last Amended**: 2025-10-05

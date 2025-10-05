@@ -139,6 +139,7 @@ Task: "Unit test policy validation CLI in tests/unit/test_policy_validation.py"
 - [ ] Policy, schema, and template updates scheduled
 - [ ] Observability/logging and unknown severity escalation tasks present
 - [ ] All tests precede implementation tasks
+- [ ] Task list includes running and documenting the regression suite (`pytest .tests/unit`, `pytest .tests/integration`, `bats .tests/contract`, `bash .tests/perf/test_large_lockfile.sh`) before opening a PR
 - [ ] Parallel tasks truly independent
 - [ ] Each task specifies exact file path
 - [ ] No task modifies same file as another [P] task

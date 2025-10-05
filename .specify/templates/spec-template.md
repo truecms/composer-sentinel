@@ -33,6 +33,7 @@
 - ✅ Keep scope to security advisories or abandoned Composer packages; reject requests that widen beyond security fixes.
 - ✅ Focus on WHAT users need and WHY.
 - ✅ Document durable security PR expectations and policy impacts so traceability stays intact.
+- ✅ Reference the mandated pre-PR regression suite (`pytest .tests/unit`, `pytest .tests/integration`, `bats .tests/contract`, `bash .tests/perf/test_large_lockfile.sh`) whenever behaviour changes require updated verification steps.
 - 🔎 Capture logging, issue, and reporting expectations that support observability reviews.
 - ❌ Avoid HOW to implement (no tech stack, APIs, code structure).
 - 👥 Written for business stakeholders, not developers.

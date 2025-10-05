@@ -57,6 +57,7 @@
       steps instead of failing CI.
 - [ ] Auditable Observability: Plan schedules updates to logging, PR bodies, and issues so security posture stays
       reviewable without rerunning Sentinel.
+- [ ] Pre-PR Test Run: Plan documents the required local regression suite (`pytest .tests/unit`, `pytest .tests/integration`, `bats .tests/contract`, `bash .tests/perf/test_large_lockfile.sh`) to be executed and reported before opening a PR.
 
 ## Project Structure
 
