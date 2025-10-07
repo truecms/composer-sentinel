@@ -31,9 +31,18 @@ class InvestigationOutcome(str, Enum):
     ERROR = "error"
 
 
-@dataclass
+def _isoformat(timestamp: datetime) -> str:
+    return timestamp.isoformat()
+
+
+def _parse_timestamp(raw: str) -> datetime:
+    normalised = raw.replace("Z", "+00:00")
+    return datetime.fromisoformat(normalised)
+
+
+@dataclass(eq=True)
 class InvestigationStep:
-    """Placeholder dataclass for upcoming serialisation helpers."""
+    """Represents a single action performed during an investigation."""
 
     session_id: UUID
     timestamp: datetime
@@ -41,13 +50,36 @@ class InvestigationStep:
     outcome: InvestigationOutcome
     input_excerpt: str
     details: str
-    sources: Optional[List[str]]
-    file_changes: Optional[List[Dict[str, Any]]]
-    error_code: Optional[str]
+    sources: Optional[List[str]] = None
+    file_changes: Optional[List[Dict[str, Any]]] = None
+    error_code: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        raise NotImplementedError("InvestigationStep serialisation will be implemented in T014")
+        return {
+            "session_id": str(self.session_id),
+            "timestamp": _isoformat(self.timestamp),
+            "action": self.action.value,
+            "outcome": self.outcome.value,
+            "input_excerpt": self.input_excerpt,
+            "details": self.details,
+            "sources": list(self.sources or []),
+            "file_changes": list(self.file_changes or []),
+            "error_code": self.error_code,
+        }
 
     @classmethod
     def from_dict(cls, payload: Dict[str, Any]) -> "InvestigationStep":
-        raise NotImplementedError("InvestigationStep deserialisation will be implemented in T014")
+        sources = payload.get("sources") or []
+        file_changes = payload.get("file_changes") or []
+
+        return cls(
+            session_id=UUID(payload["session_id"]),
+            timestamp=_parse_timestamp(payload["timestamp"]),
+            action=InvestigationAction(payload["action"]),
+            outcome=InvestigationOutcome(payload["outcome"]),
+            input_excerpt=payload.get("input_excerpt", ""),
+            details=payload.get("details", ""),
+            sources=list(sources),
+            file_changes=list(file_changes),
+            error_code=payload.get("error_code"),
+        )
