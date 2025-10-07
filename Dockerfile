@@ -51,7 +51,11 @@ RUN curl -sS https://getcomposer.org/installer \
         --version=${COMPOSER_VERSION} \
     && composer --version
 
-RUN pip install --no-cache-dir pyyaml
+# Pin AI helper dependencies for reproducible Docker builds (updated 2025-10-07).
+RUN pip install --no-cache-dir \
+    pyyaml \
+    openai==2.2.0 \
+    httpx==0.28.1
 
 RUN curl -sSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
     -o /usr/local/bin/yq \
