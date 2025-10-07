@@ -20,7 +20,7 @@
 - [X] T011 [P] Add unit tests `tests/unit/test_ai_patch_logging.py` for JSONL log writer/reader, rate-limit events, and file append behaviour.
 
 ## Phase 3.3: Models & Core Modules
-- [ ] T012 Establish package skeleton `src/ai_patch_recovery/` with `__init__.py` and `models/__init__.py` exporting placeholder types.
+- [X] T012 Establish package skeleton `src/ai_patch_recovery/` with `__init__.py` and `models/__init__.py` exporting placeholder types.
 - [ ] T013 [P] Implement `AI Patch Investigation Session` dataclass in `src/ai_patch_recovery/models/session.py` with state transition helpers.
 - [ ] T014 [P] Implement `InvestigationStep` dataclass in `src/ai_patch_recovery/models/step.py` capturing action enums, sources, and file change descriptors.
 - [ ] T015 [P] Implement `PatchAdjustmentCandidate` dataclass in `src/ai_patch_recovery/models/candidate.py` encoding replacement URLs, guardrail flag, and composer command list.
