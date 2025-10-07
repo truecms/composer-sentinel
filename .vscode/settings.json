@@ -1,0 +1,28 @@
+{
+  "cursor.enable_git_worktrees_setting": true,
+  "cursor.general.gitGraphIndexing": "enabled",
+  "git.allowForcePush": true,
+  "git.allowNoVerifyCommit": true,
+  "git.alwaysShowStagedChangesResourceGroup": true,
+  "git.alwaysSignOff": true,
+  "git.autofetch": true,
+  "git.autoStash": true,
+  "git.blame.editorDecoration.enabled": true,
+  "git.branchPrefix": "feature/",
+  "git.branchProtection": [
+    "main",
+    "production"
+  ],
+  "git.closeDiffOnOperation": true,
+  "git.detectSubmodules": true,
+  "git.enableCommitSigning": false,
+  "git.enableSmartCommit": true,
+  "git.fetchOnPull": true,
+  "git.mergeEditor": true,
+  "git.pruneOnFetch": true,
+  "git.pullTags": true,
+  "git.replaceTagsWhenPull": true,
+  "git-graph.repository.fetchAndPrune": true,
+  "git-graph.repository.sign.commits": false,
+  "remoteHub.gitProtocol": "ssh"
+}
