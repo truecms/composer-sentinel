@@ -29,7 +29,7 @@
 - [X] T018 Implement prompt builder in `src/ai_patch_recovery/prompt.py` assembling context, allowed/prohibited actions, evidence requirements, and output schema per research decisions.
 - [X] T019 Implement OpenAI client wrapper with exponential backoff retry in `src/ai_patch_recovery/client.py`, supporting dry-run mode for tests.
 - [X] T020 Implement Composer patch executor in `src/ai_patch_recovery/composer.py` to run guarded patch removals/updates and re-run the original composer command.
-- [ ] T021 Implement action summary renderer in `src/ai_patch_recovery/summary.py` that maps session data to the contract template sections.
+- [X] T021 Implement action summary renderer in `src/ai_patch_recovery/summary.py` that maps session data to the contract template sections.
 - [ ] T022 Implement orchestrator entrypoint in `src/ai_patch_recovery.py` combining logging, prompt generation, OpenAI call, composer executor, retry loop, and status reporting hooks.
 
 ## Phase 3.4: Integration & Workflow Wiring
