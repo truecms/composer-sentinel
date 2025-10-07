@@ -14,7 +14,7 @@
 - [X] T005 [P] Add integration test `tests/integration/test_ai_patch_recovery_success.py` simulating a patched retry succeeding with the fixture, expecting summary + log entries and workflow success state.
 - [X] T006 [P] Add integration test `tests/integration/test_ai_patch_recovery_manual_needed.py` covering exhausted retries or unsafe patch adjustments, asserting manual-follow-up guidance in summary and preserved failure logging.
 - [X] T007 [P] Add integration test `tests/integration/test_ai_patch_recovery_no_key.py` verifying workflow skips AI when `OPENAI_API_KEY` is absent and emits explanatory messaging.
-- [ ] T008 [P] Add unit tests `tests/unit/test_ai_patch_models.py` covering dataclass serialisation/deserialisation for all investigation entities.
+- [X] T008 [P] Add unit tests `tests/unit/test_ai_patch_models.py` covering dataclass serialisation/deserialisation for all investigation entities.
 - [ ] T009 [P] Add unit tests `tests/unit/test_ai_patch_prompt.py` validating prompt sections, allowed/prohibited directives, and evidence expectations.
 - [ ] T010 [P] Add unit tests `tests/unit/test_ai_patch_composer.py` ensuring guardrails block major version changes and that composer commands are built correctly.
 - [ ] T011 [P] Add unit tests `tests/unit/test_ai_patch_logging.py` for JSONL log writer/reader, rate-limit events, and file append behaviour.
