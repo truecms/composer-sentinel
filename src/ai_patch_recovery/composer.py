@@ -16,11 +16,29 @@ def build_composer_command_sequence(
     candidate: PatchAdjustmentCandidate,
     allow_major: bool,
 ) -> List[str]:
-    """Assemble the composer commands required for remediation.
+    """Assemble the composer commands required for remediation."""
 
-    The real implementation enforces guardrails and composes the retry
-    sequence; this placeholder simply preserves the API surface for the unit
-    tests added during T010.
-    """
+    original_command = original_command.strip()
+    if not original_command:
+        raise ValueError("original_command must be a non-empty composer command")
 
-    raise NotImplementedError("Composer command orchestration will be implemented in T020")
+    if candidate.requires_major_change and not allow_major:
+        raise GuardrailViolation(
+            "Automated remediation would require a major version change, which is "
+            "disallowed by policy."
+        )
+
+    commands: List[str] = []
+
+    for command in candidate.composer_commands:
+        normalised = command.strip()
+        if not normalised:
+            continue
+        if not normalised.startswith("composer "):
+            raise GuardrailViolation(
+                f"Generated command must invoke composer, got: {normalised}"
+            )
+        commands.append(normalised)
+
+    commands.append(original_command)
+    return commands
