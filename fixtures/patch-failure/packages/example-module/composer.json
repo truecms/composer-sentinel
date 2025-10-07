@@ -1,0 +1,12 @@
+{
+  "name": "sentinel/example-module",
+  "description": "Local package used to reproduce Composer patch failures.",
+  "type": "library",
+  "version": "1.0.0",
+  "license": "MIT",
+  "autoload": {
+    "psr-4": {
+      "Sentinel\\\\Example\\\\": "src/"
+    }
+  }
+}

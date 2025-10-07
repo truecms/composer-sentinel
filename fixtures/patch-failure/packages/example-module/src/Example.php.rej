@@ -1,0 +1,8 @@
+@@ -8,6 +8,6 @@
+ {
+     public function message(): string
+     {
+-        return 'legacy value';
++        return 'patched value';
+     }
+ }

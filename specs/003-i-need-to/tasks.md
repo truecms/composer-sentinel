@@ -5,7 +5,7 @@
 
 ## Phase 3.1: Setup
 - [X] T001 Update `Dockerfile` to install pinned `openai` and `httpx` versions via `pip install --no-cache-dir` alongside existing Python dependencies, documenting the additions in a comment for reproducibility.
-- [ ] T002 Create `fixtures/patch-failure/` with a minimal Composer project and outdated Drupal patch definition plus README notes so integration tests can mount a deterministic failure case.
+- [X] T002 Create `fixtures/patch-failure/` with a minimal Composer project and outdated Drupal patch definition plus README notes so integration tests can mount a deterministic failure case.
 
 ## Phase 3.2: Tests First (TDD)
 **CRITICAL: These tests MUST be written and MUST FAIL before ANY implementation**
