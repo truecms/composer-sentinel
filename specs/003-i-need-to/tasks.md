@@ -11,7 +11,7 @@
 **CRITICAL: These tests MUST be written and MUST FAIL before ANY implementation**
 - [X] T003 [P] Add contract test `tests/contract/test_ai_investigation_log_schema.py` that validates representative JSONL entries against `specs/003-i-need-to/contracts/ai-investigation-log.schema.json` using `jsonschema`.
 - [X] T004 [P] Add contract test `tests/contract/test_action_summary_template.py` asserting rendered Markdown from a stub summary writer matches `specs/003-i-need-to/contracts/action-summary-template.md` structure.
-- [ ] T005 [P] Add integration test `tests/integration/test_ai_patch_recovery_success.py` simulating a patched retry succeeding with the fixture, expecting summary + log entries and workflow success state.
+- [X] T005 [P] Add integration test `tests/integration/test_ai_patch_recovery_success.py` simulating a patched retry succeeding with the fixture, expecting summary + log entries and workflow success state.
 - [ ] T006 [P] Add integration test `tests/integration/test_ai_patch_recovery_manual_needed.py` covering exhausted retries or unsafe patch adjustments, asserting manual-follow-up guidance in summary and preserved failure logging.
 - [ ] T007 [P] Add integration test `tests/integration/test_ai_patch_recovery_no_key.py` verifying workflow skips AI when `OPENAI_API_KEY` is absent and emits explanatory messaging.
 - [ ] T008 [P] Add unit tests `tests/unit/test_ai_patch_models.py` covering dataclass serialisation/deserialisation for all investigation entities.
