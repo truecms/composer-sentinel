@@ -33,7 +33,7 @@
 - [X] T022 Implement orchestrator entrypoint in `src/ai_patch_recovery.py` combining logging, prompt generation, OpenAI call, composer executor, retry loop, and status reporting hooks.
 
 ## Phase 3.4: Integration & Workflow Wiring
-- [ ] T023 Update `src/sentinel.sh` to detect patch failures, pass context to `ai_patch_recovery.py`, honour exit codes, and maintain durable security PR flow on success/failure.
+- [X] T023 Update `src/sentinel.sh` to detect patch failures, pass context to `ai_patch_recovery.py`, honour exit codes, and maintain durable security PR flow on success/failure.
 - [ ] T024 Update `entrypoint.sh` to surface log path environment variables and invoke Python helper binaries within the container PATH.
 - [ ] T025 Update `src/render_pr.py` to append AI investigation findings to the durable PR summary section without overwriting previous runs.
 - [ ] T026 Update `templates/pr_body.md.tmpl` to include an "AI Investigation" block referencing summary links and evidence.
