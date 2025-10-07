@@ -17,7 +17,7 @@
 - [X] T008 [P] Add unit tests `tests/unit/test_ai_patch_models.py` covering dataclass serialisation/deserialisation for all investigation entities.
 - [X] T009 [P] Add unit tests `tests/unit/test_ai_patch_prompt.py` validating prompt sections, allowed/prohibited directives, and evidence expectations.
 - [X] T010 [P] Add unit tests `tests/unit/test_ai_patch_composer.py` ensuring guardrails block major version changes and that composer commands are built correctly.
-- [ ] T011 [P] Add unit tests `tests/unit/test_ai_patch_logging.py` for JSONL log writer/reader, rate-limit events, and file append behaviour.
+- [X] T011 [P] Add unit tests `tests/unit/test_ai_patch_logging.py` for JSONL log writer/reader, rate-limit events, and file append behaviour.
 
 ## Phase 3.3: Models & Core Modules
 - [ ] T012 Establish package skeleton `src/ai_patch_recovery/` with `__init__.py` and `models/__init__.py` exporting placeholder types.
