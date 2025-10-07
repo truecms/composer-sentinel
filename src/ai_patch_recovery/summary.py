@@ -7,7 +7,8 @@ from typing import Iterable, Mapping
 
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
-SPEC_ROOT = PACKAGE_ROOT.parent / "specs" / "003-i-need-to"
+REPO_ROOT = PACKAGE_ROOT.parent.parent
+SPEC_ROOT = REPO_ROOT / "specs" / "003-i-need-to"
 
 SUMMARY_TEMPLATE_PATH = SPEC_ROOT / "contracts" / "action-summary-template.md"
 

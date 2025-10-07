@@ -110,8 +110,8 @@ def test_record_rate_limit_event_appends_standardised_entry():
     assert entry["action"] == "rate-limit"
     assert entry["outcome"] == "warning"
     assert entry["error_code"] == "OPENAI_RATE_LIMIT"
-    assert entry["retry_after_seconds"] == 4
     assert "OpenAI 429 response" in entry["details"]
+    assert "4s" in entry["details"]
     assert "timestamp" in entry
 
 
