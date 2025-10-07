@@ -27,7 +27,7 @@
 - [X] T016 [P] Implement `ActionSummarySnapshot` dataclass in `src/ai_patch_recovery/models/summary.py` with convenience methods for Markdown rendering data.
 - [X] T017 Implement JSONL logging utilities in `src/ai_patch_recovery/logging.py` to append, read, and summarise investigation steps, including log path discovery in `$RUNNER_TEMP`.
 - [X] T018 Implement prompt builder in `src/ai_patch_recovery/prompt.py` assembling context, allowed/prohibited actions, evidence requirements, and output schema per research decisions.
-- [ ] T019 Implement OpenAI client wrapper with exponential backoff retry in `src/ai_patch_recovery/client.py`, supporting dry-run mode for tests.
+- [X] T019 Implement OpenAI client wrapper with exponential backoff retry in `src/ai_patch_recovery/client.py`, supporting dry-run mode for tests.
 - [ ] T020 Implement Composer patch executor in `src/ai_patch_recovery/composer.py` to run guarded patch removals/updates and re-run the original composer command.
 - [ ] T021 Implement action summary renderer in `src/ai_patch_recovery/summary.py` that maps session data to the contract template sections.
 - [ ] T022 Implement orchestrator entrypoint in `src/ai_patch_recovery.py` combining logging, prompt generation, OpenAI call, composer executor, retry loop, and status reporting hooks.
