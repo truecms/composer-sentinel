@@ -1,0 +1,81 @@
+# Tasks: Sentinel AI Patch Recovery
+
+**Input**: Design documents from `/specs/003-i-need-to/`
+**Prerequisites**: plan.md (required), research.md, data-model.md, contracts/, quickstart.md
+
+## Phase 3.1: Setup
+- [X] T001 Update `Dockerfile` to install pinned `openai` and `httpx` versions via `pip install --no-cache-dir` alongside existing Python dependencies, documenting the additions in a comment for reproducibility.
+- [ ] T002 Create `fixtures/patch-failure/` with a minimal Composer project and outdated Drupal patch definition plus README notes so integration tests can mount a deterministic failure case.
+
+## Phase 3.2: Tests First (TDD)
+**CRITICAL: These tests MUST be written and MUST FAIL before ANY implementation**
+- [ ] T003 [P] Add contract test `tests/contract/test_ai_investigation_log_schema.py` that validates representative JSONL entries against `specs/003-i-need-to/contracts/ai-investigation-log.schema.json` using `jsonschema`.
+- [ ] T004 [P] Add contract test `tests/contract/test_action_summary_template.py` asserting rendered Markdown from a stub summary writer matches `specs/003-i-need-to/contracts/action-summary-template.md` structure.
+- [ ] T005 [P] Add integration test `tests/integration/test_ai_patch_recovery_success.py` simulating a patched retry succeeding with the fixture, expecting summary + log entries and workflow success state.
+- [ ] T006 [P] Add integration test `tests/integration/test_ai_patch_recovery_manual_needed.py` covering exhausted retries or unsafe patch adjustments, asserting manual-follow-up guidance in summary and preserved failure logging.
+- [ ] T007 [P] Add integration test `tests/integration/test_ai_patch_recovery_no_key.py` verifying workflow skips AI when `OPENAI_API_KEY` is absent and emits explanatory messaging.
+- [ ] T008 [P] Add unit tests `tests/unit/test_ai_patch_models.py` covering dataclass serialisation/deserialisation for all investigation entities.
+- [ ] T009 [P] Add unit tests `tests/unit/test_ai_patch_prompt.py` validating prompt sections, allowed/prohibited directives, and evidence expectations.
+- [ ] T010 [P] Add unit tests `tests/unit/test_ai_patch_composer.py` ensuring guardrails block major version changes and that composer commands are built correctly.
+- [ ] T011 [P] Add unit tests `tests/unit/test_ai_patch_logging.py` for JSONL log writer/reader, rate-limit events, and file append behaviour.
+
+## Phase 3.3: Models & Core Modules
+- [ ] T012 Establish package skeleton `src/ai_patch_recovery/` with `__init__.py` and `models/__init__.py` exporting placeholder types.
+- [ ] T013 [P] Implement `AI Patch Investigation Session` dataclass in `src/ai_patch_recovery/models/session.py` with state transition helpers.
+- [ ] T014 [P] Implement `InvestigationStep` dataclass in `src/ai_patch_recovery/models/step.py` capturing action enums, sources, and file change descriptors.
+- [ ] T015 [P] Implement `PatchAdjustmentCandidate` dataclass in `src/ai_patch_recovery/models/candidate.py` encoding replacement URLs, guardrail flag, and composer command list.
+- [ ] T016 [P] Implement `ActionSummarySnapshot` dataclass in `src/ai_patch_recovery/models/summary.py` with convenience methods for Markdown rendering data.
+- [ ] T017 Implement JSONL logging utilities in `src/ai_patch_recovery/logging.py` to append, read, and summarise investigation steps, including log path discovery in `$RUNNER_TEMP`.
+- [ ] T018 Implement prompt builder in `src/ai_patch_recovery/prompt.py` assembling context, allowed/prohibited actions, evidence requirements, and output schema per research decisions.
+- [ ] T019 Implement OpenAI client wrapper with exponential backoff retry in `src/ai_patch_recovery/client.py`, supporting dry-run mode for tests.
+- [ ] T020 Implement Composer patch executor in `src/ai_patch_recovery/composer.py` to run guarded patch removals/updates and re-run the original composer command.
+- [ ] T021 Implement action summary renderer in `src/ai_patch_recovery/summary.py` that maps session data to the contract template sections.
+- [ ] T022 Implement orchestrator entrypoint in `src/ai_patch_recovery.py` combining logging, prompt generation, OpenAI call, composer executor, retry loop, and status reporting hooks.
+
+## Phase 3.4: Integration & Workflow Wiring
+- [ ] T023 Update `src/sentinel.sh` to detect patch failures, pass context to `ai_patch_recovery.py`, honour exit codes, and maintain durable security PR flow on success/failure.
+- [ ] T024 Update `entrypoint.sh` to surface log path environment variables and invoke Python helper binaries within the container PATH.
+- [ ] T025 Update `src/render_pr.py` to append AI investigation findings to the durable PR summary section without overwriting previous runs.
+- [ ] T026 Update `templates/pr_body.md.tmpl` to include an "AI Investigation" block referencing summary links and evidence.
+
+## Phase 3.5: Documentation, Telemetry & Release Prep
+- [ ] T027 [P] Update `README.md` with setup instructions for providing `OPENAI_API_KEY`, log inspection commands, and failure fallback behaviour.
+- [ ] T028 [P] Update `docs/composer-sentinel-spec-v3.md` with the AI patch recovery flow, logging guarantees, and configuration expectations.
+- [ ] T029 Add `CHANGELOG.md` entry `[1.0.3] - 2025-10-07` describing the AI-assisted patch recovery feature.
+- [ ] T030 Record execution of the regression suite commands (`pytest .tests/unit`, `pytest .tests/integration`, `bats .tests/contract`, `bash .tests/perf/test_large_lockfile.sh`) in `specs/003-i-need-to/plan.md` Progress Tracking once all implementation tasks pass.
+
+## Dependencies
+- T001 → T003-T030 (environment must include OpenAI dependencies before test execution).
+- T002 → T005-T007 (integration tests rely on the deterministic patch failure fixture).
+- T003-T011 must be completed (and failing) before starting T012-T030.
+- T012 must complete before T013-T022 so the package structure exists.
+- T013-T016 (dataclasses) must complete before T017-T022.
+- T017-T021 must complete before T022 (orchestrator) and T023-T026 (workflow wiring).
+- T022 must complete before T023-T026 to ensure callable entrypoint.
+- T023 must complete before T025 because PR rendering depends on orchestrator output.
+- Documentation and release tasks (T027-T030) occur after implementation (T017-T026) succeeds.
+
+## Parallel Example
+```
+# After setup, run these independent test-writing tasks in parallel:
+Task T003
+Task T004
+Task T005
+Task T006
+Task T007
+Task T008
+Task T009
+Task T010
+Task T011
+```
+
+## Validation Checklist
+- [ ] Security-only scope enforced (AI only manipulates failing patches within guardrails).
+- [ ] Durable security PR branch sync and workflow wiring covered (T023).
+- [ ] Policy/template updates scheduled (T025-T026).
+- [ ] Observability/logging tasks covered (T017, T021, T023).
+- [ ] Tests precede implementation tasks (T003-T011 before T012+).
+- [ ] Regression suite run recorded before merge (T030).
+- [ ] Change log entry scheduled (T029).
+- [ ] `[P]` tasks only touch independent files.
+- [ ] Each task lists explicit file paths for execution.

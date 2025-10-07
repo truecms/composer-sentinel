@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://composer-sentinel/specs/ai-investigation-log.schema.json",
+  "title": "AI Investigation Log Entry",
+  "type": "object",
+  "required": [
+    "session_id",
+    "timestamp",
+    "action",
+    "outcome",
+    "details",
+    "sources",
+    "file_changes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Identifier of the active AI investigation session"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC timestamp when the step completed"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "collect-context",
+        "search",
+        "fetch-url",
+        "evaluate-patch",
+        "apply-change",
+        "retry-composer",
+        "rate-limit",
+        "summary",
+        "abort"
+      ],
+      "description": "Categorised action executed by the helper"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["success", "warning", "error"],
+      "description": "Result of the action"
+    },
+    "details": {
+      "type": "string",
+      "maxLength": 512,
+      "description": "Short explanation of what happened"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uri"
+      },
+      "description": "External references inspected for this action"
+    },
+    "file_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "change_type", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {"type": "string"},
+          "change_type": {"type": "string", "enum": ["modify", "delete"]},
+          "description": {"type": "string", "maxLength": 256}
+        }
+      },
+      "description": "Composer-facing changes proposed or executed during the action"
+    },
+    "error_code": {
+      "type": ["string", "null"],
+      "description": "Machine-readable error code when outcome=error"
+    }
+  }
+}

@@ -167,11 +167,40 @@ def ensure_branch(
     branch_name: str,
     base_branch: str,
     production_branch: str,
+    repo: str,
+    push_token: Optional[str] = None,
 ) -> str:
     sync_status = "clean"
-    run(["git", "fetch", "origin", base_branch], cwd=workspace, check=True)
+
+    run(["git", "fetch", "origin", production_branch], cwd=workspace, check=True)
+
     if base_branch != production_branch:
-        run(["git", "fetch", "origin", production_branch], cwd=workspace, check=True)
+        base_remote = run(
+            ["git", "ls-remote", "--heads", "origin", base_branch],
+            cwd=workspace,
+            capture_output=True,
+        )
+        base_exists = bool(base_remote.stdout.strip())
+        if not base_exists:
+            notice(
+                f"Base branch '{base_branch}' missing on origin; creating from '{production_branch}'"
+            )
+            run(
+                ["git", "branch", "-f", base_branch, f"origin/{production_branch}"],
+                cwd=workspace,
+                check=True,
+            )
+            if not push_token:
+                warning(
+                    "Cannot create durable PR base branch because no push token is available"
+                )
+                raise SystemExit(68)
+            push_branch(workspace, repo, base_branch, push_token)
+            notice(
+                f"Created durable PR base branch '{base_branch}' from '{production_branch}'"
+            )
+        run(["git", "fetch", "origin", base_branch], cwd=workspace, check=True)
+
     existing = run(
         ["git", "ls-remote", "--heads", "origin", branch_name],
         cwd=workspace,
@@ -948,6 +977,8 @@ def perform_run() -> Outcome:
             branch_name,
             durable_base_branch,
             production_branch,
+            repo,
+            api_token,
         )
 
     if composer_json.exists():
