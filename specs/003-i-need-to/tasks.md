@@ -30,7 +30,7 @@
 - [X] T019 Implement OpenAI client wrapper with exponential backoff retry in `src/ai_patch_recovery/client.py`, supporting dry-run mode for tests.
 - [X] T020 Implement Composer patch executor in `src/ai_patch_recovery/composer.py` to run guarded patch removals/updates and re-run the original composer command.
 - [X] T021 Implement action summary renderer in `src/ai_patch_recovery/summary.py` that maps session data to the contract template sections.
-- [ ] T022 Implement orchestrator entrypoint in `src/ai_patch_recovery.py` combining logging, prompt generation, OpenAI call, composer executor, retry loop, and status reporting hooks.
+- [X] T022 Implement orchestrator entrypoint in `src/ai_patch_recovery.py` combining logging, prompt generation, OpenAI call, composer executor, retry loop, and status reporting hooks.
 
 ## Phase 3.4: Integration & Workflow Wiring
 - [ ] T023 Update `src/sentinel.sh` to detect patch failures, pass context to `ai_patch_recovery.py`, honour exit codes, and maintain durable security PR flow on success/failure.
