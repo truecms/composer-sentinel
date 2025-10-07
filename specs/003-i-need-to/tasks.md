@@ -21,7 +21,7 @@
 
 ## Phase 3.3: Models & Core Modules
 - [X] T012 Establish package skeleton `src/ai_patch_recovery/` with `__init__.py` and `models/__init__.py` exporting placeholder types.
-- [ ] T013 [P] Implement `AI Patch Investigation Session` dataclass in `src/ai_patch_recovery/models/session.py` with state transition helpers.
+- [X] T013 [P] Implement `AI Patch Investigation Session` dataclass in `src/ai_patch_recovery/models/session.py` with state transition helpers.
 - [ ] T014 [P] Implement `InvestigationStep` dataclass in `src/ai_patch_recovery/models/step.py` capturing action enums, sources, and file change descriptors.
 - [ ] T015 [P] Implement `PatchAdjustmentCandidate` dataclass in `src/ai_patch_recovery/models/candidate.py` encoding replacement URLs, guardrail flag, and composer command list.
 - [ ] T016 [P] Implement `ActionSummarySnapshot` dataclass in `src/ai_patch_recovery/models/summary.py` with convenience methods for Markdown rendering data.
