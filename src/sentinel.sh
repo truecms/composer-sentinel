@@ -83,9 +83,10 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 if len(sys.argv) < 2:
     print("::error::Missing request path for sentinel", file=sys.stderr)
@@ -487,6 +488,341 @@ def write_step_summary(response: Dict[str, Any]) -> None:
         print(f"::warning::Failed to write GitHub summary: {exc}", file=sys.stderr)
 
 
+AI_SUMMARY_STATUS_MAP: Dict[str, str] = {
+    "Success": "retried-success",
+    "Manual Follow-up Needed": "manual-needed",
+    "Skipped (No API Key)": "skipped-no-key",
+    "Skipped (Policy)": "skipped-policy",
+}
+
+
+def _extract_ai_summary_block(markdown: str) -> Tuple[str, str, str]:
+    if not markdown:
+        return "", "unknown", "Unknown"
+    text = markdown.strip()
+    if not text:
+        return "", "unknown", "Unknown"
+
+    pattern = re.compile(
+        r"(##\s+AI Patch Recovery:\s*[^\n]+)(.*?)(?=(?:\n##\s)|\Z)",
+        re.DOTALL,
+    )
+    matches = list(pattern.finditer(text))
+    if matches:
+        block = matches[-1].group(0).strip()
+        heading_line = matches[-1].group(1)
+    else:
+        block = text
+        heading_line = text.splitlines()[0] if text else ""
+
+    label_match = re.search(r"##\s+AI Patch Recovery:\s*([^\n]+)", heading_line)
+    if label_match:
+        status_label = label_match.group(1).strip()
+    else:
+        status_label = "Unknown"
+
+    status_value = AI_SUMMARY_STATUS_MAP.get(status_label, "unknown")
+    return block, status_value, status_label
+
+
+def _derive_failure_signature(
+    session_config: Dict[str, Any],
+    *,
+    composer_command: str,
+    session_uuid: str,
+) -> str:
+    snippet = session_config.get("failure_snippet")
+    if isinstance(snippet, str):
+        snippet_value = snippet.strip()
+        if snippet_value:
+            return hashlib.sha256(snippet_value.encode("utf-8")).hexdigest()[:12]
+
+    failure_log_path_value = session_config.get("failure_log_path")
+    if isinstance(failure_log_path_value, str):
+        path = Path(failure_log_path_value.strip())
+        if path.exists():
+            try:
+                data = path.read_bytes()
+            except OSError:
+                data = b""
+            if data:
+                return hashlib.sha256(data).hexdigest()[:12]
+
+    fallback = f"{composer_command}-{session_uuid}"
+    return hashlib.sha256(fallback.encode("utf-8")).hexdigest()[:12]
+
+
+def run_ai_patch_recovery(
+    payload: Dict[str, Any],
+    *,
+    workspace_root: Path,
+) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
+    ai_payload = payload.get("ai_patch_recovery")
+    if not isinstance(ai_payload, dict):
+        return None, [], []
+
+    sessions_config = ai_payload.get("sessions")
+    if not isinstance(sessions_config, list) or not sessions_config:
+        return None, [], []
+
+    try:
+        from ai_patch_recovery.logging import load_log_entries, resolve_log_path
+    except ModuleNotFoundError:
+        return None, [], [
+            "AI patch recovery package is not available; skipping automated investigation.",
+        ]
+    except Exception as exc:  # pragma: no cover - defensive
+        print(
+            f"::warning::Unable to initialise AI patch recovery helpers: {exc}",
+            file=sys.stderr,
+        )
+        return None, [], []
+
+    annotations: List[str] = []
+    warnings: List[str] = []
+    result_sessions: List[Dict[str, Any]] = []
+
+    log_path_obj = resolve_log_path()
+    summary_env = os.environ.get("GITHUB_STEP_SUMMARY")
+    summary_path = Path(summary_env) if summary_env else None
+
+    for raw_config in sessions_config:
+        if not isinstance(raw_config, dict):
+            warnings.append(
+                "AI patch recovery session skipped because configuration block is invalid."
+            )
+            continue
+
+        composer_command_raw = raw_config.get("composer_command")
+        if not isinstance(composer_command_raw, str) or not composer_command_raw.strip():
+            warnings.append(
+                "AI patch recovery session skipped due to missing composer command."
+            )
+            continue
+        composer_command = composer_command_raw.strip()
+
+        workspace_value = raw_config.get("workspace")
+        workspace_path: Path
+        if isinstance(workspace_value, str) and workspace_value.strip():
+            candidate = Path(workspace_value.strip())
+            if not candidate.is_absolute():
+                workspace_path = (workspace_root / candidate).resolve()
+            else:
+                workspace_path = candidate
+        else:
+            workspace_path = workspace_root
+
+        if not workspace_path.exists():
+            warnings.append(
+                f"AI patch recovery skipped for '{composer_command}': workspace '{workspace_path}' not found."
+            )
+            continue
+
+        session_uuid = str(uuid.uuid4())
+        failure_signature_raw = raw_config.get("failure_signature")
+        if isinstance(failure_signature_raw, str) and failure_signature_raw.strip():
+            failure_signature = failure_signature_raw.strip()
+        else:
+            failure_signature = _derive_failure_signature(
+                raw_config,
+                composer_command=composer_command,
+                session_uuid=session_uuid,
+            )
+
+        policy_context_raw = raw_config.get("policy_context")
+        policy_context = dict(policy_context_raw) if isinstance(policy_context_raw, dict) else {}
+
+        before_size = 0
+        if summary_path and summary_path.exists():
+            before_size = summary_path.stat().st_size
+
+        args: List[str] = [
+            sys.executable,
+            "-m",
+            "ai_patch_recovery",
+            "--workspace",
+            str(workspace_path),
+            "--composer-command",
+            composer_command,
+            "--failure-signature",
+            failure_signature,
+            "--session-id",
+            session_uuid,
+        ]
+
+        failure_log_path_value = raw_config.get("failure_log_path")
+        failure_log_path: Optional[Path] = None
+        if isinstance(failure_log_path_value, str) and failure_log_path_value.strip():
+            candidate_path = Path(failure_log_path_value.strip())
+            if not candidate_path.is_absolute():
+                candidate_path = workspace_path / candidate_path
+            if candidate_path.exists():
+                failure_log_path = candidate_path
+                args.extend(["--failure-log-path", str(candidate_path)])
+
+        failure_snippet_value = raw_config.get("failure_snippet")
+        if isinstance(failure_snippet_value, str) and failure_snippet_value.strip():
+            args.extend(["--failure-snippet", failure_snippet_value.strip()])
+
+        if policy_context:
+            try:
+                policy_json = json.dumps(policy_context, separators=(",", ":"), sort_keys=True)
+                args.extend(["--policy-context", policy_json])
+            except (TypeError, ValueError):
+                warnings.append(
+                    "AI patch recovery policy context contained non-serialisable values; omitting context."
+                )
+
+        policy_context_file_value = raw_config.get("policy_context_file")
+        if isinstance(policy_context_file_value, str) and policy_context_file_value.strip():
+            context_path = Path(policy_context_file_value.strip())
+            if not context_path.is_absolute():
+                context_path = workspace_path / context_path
+            if context_path.exists():
+                args.extend(["--policy-context-file", str(context_path)])
+
+        allow_major_value = raw_config.get("allow_major")
+        if isinstance(allow_major_value, bool) and allow_major_value:
+            args.append("--allow-major")
+
+        openai_model_value = raw_config.get("openai_model")
+        if isinstance(openai_model_value, str) and openai_model_value.strip():
+            args.extend(["--openai-model", openai_model_value.strip()])
+
+        openai_org_value = raw_config.get("openai_organization")
+        if isinstance(openai_org_value, str) and openai_org_value.strip():
+            args.extend(["--openai-organization", openai_org_value.strip()])
+
+        openai_base_url_value = raw_config.get("openai_base_url")
+        if isinstance(openai_base_url_value, str) and openai_base_url_value.strip():
+            args.extend(["--openai-base-url", openai_base_url_value.strip()])
+
+        dry_run_response_value = raw_config.get("dry_run_response")
+        if isinstance(dry_run_response_value, str) and dry_run_response_value.strip():
+            response_path = Path(dry_run_response_value.strip())
+            if not response_path.is_absolute():
+                response_path = workspace_path / response_path
+            if response_path.exists():
+                args.extend(["--dry-run-response", str(response_path)])
+
+        try:
+            result = subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            warnings.append(
+                f"AI patch recovery could not start because python executable was unavailable: {exc}"
+            )
+            continue
+
+        appended_summary = ""
+        if summary_path and summary_path.exists():
+            with summary_path.open("r", encoding="utf-8") as handle:
+                handle.seek(before_size)
+                appended_summary = handle.read()
+
+        stdout_text = (result.stdout or "").strip()
+        stderr_text = (result.stderr or "").strip()
+
+        if not appended_summary and stdout_text:
+            appended_summary = stdout_text
+
+        summary_block, status_value, status_label = _extract_ai_summary_block(appended_summary)
+
+        if result.returncode != 0 and status_value == "unknown":
+            status_value = "error"
+            status_label = "Error"
+
+        if not summary_block and stdout_text:
+            summary_block = stdout_text
+
+        if stderr_text:
+            print(stderr_text, file=sys.stderr)
+
+        try:
+            entries = load_log_entries()
+        except Exception as exc:  # pragma: no cover - defensive
+            entries = []
+            warnings.append(f"Failed to read AI investigation log: {exc}")
+
+        session_entries = [
+            entry
+            for entry in entries
+            if str(entry.get("session_id")) == session_uuid
+        ]
+        retries_used = sum(1 for entry in session_entries if entry.get("action") == "retry-composer")
+
+        ai_used = status_value in {"retried-success", "manual-needed"}
+
+        session_result: Dict[str, Any] = {
+            "session_id": session_uuid,
+            "status": status_value,
+            "status_label": status_label,
+            "composer_command": composer_command,
+            "failure_signature": failure_signature,
+            "ai_used": ai_used,
+            "summary_markdown": summary_block,
+            "retries_used": retries_used,
+            "workspace": str(workspace_path),
+            "log_path": str(log_path_obj),
+            "returncode": result.returncode,
+        }
+
+        if summary_path:
+            session_result["summary_reference"] = str(summary_path)
+        if policy_context:
+            session_result["policy_context"] = policy_context
+        if failure_log_path is not None:
+            session_result["failure_log_path"] = str(failure_log_path)
+        if status_value in {"error", "unknown"} and stdout_text:
+            session_result["stdout"] = stdout_text
+        if status_value in {"error", "unknown"} and stderr_text:
+            session_result["stderr"] = stderr_text
+
+        result_sessions.append(session_result)
+
+        if status_value == "retried-success":
+            annotations.append(
+                f"AI patch recovery succeeded for '{composer_command}'."
+            )
+        elif status_value == "manual-needed":
+            warnings.append(
+                "AI patch recovery recommended manual follow-up; refer to summary and investigation log."
+            )
+        elif status_value == "skipped-no-key":
+            warnings.append(
+                "AI patch recovery skipped because OPENAI_API_KEY is not configured."
+            )
+        elif status_value == "skipped-policy":
+            warnings.append(
+                "AI patch recovery skipped due to policy guardrail constraints."
+            )
+        elif status_value == "error":
+            warnings.append(
+                "AI patch recovery encountered an unexpected error. Review orchestrator logs for details."
+            )
+        elif status_value == "unknown":
+            warnings.append(
+                "AI patch recovery completed with an unknown status. Review the generated summary section."
+            )
+
+    if not result_sessions:
+        return None, annotations, warnings
+
+    payload_out: Dict[str, Any] = {
+        "sessions": result_sessions,
+        "log_path": str(log_path_obj),
+        "ai_used": any(session.get("ai_used") for session in result_sessions),
+    }
+    if summary_path:
+        payload_out["summary_path"] = str(summary_path)
+
+    return payload_out, annotations, warnings
+
+
 def list_php_alternatives() -> list[str]:
     try:
         proc = subprocess.run(
@@ -785,6 +1121,7 @@ except ModuleNotFoundError:
 
 sync_status = sync.get("status", "clean")
 warnings = []
+ai_patch_result: Optional[Dict[str, Any]] = None
 
 base_branch_label = durable_pr_base or production_branch
 
@@ -856,6 +1193,17 @@ else:
             f"Renovate guard {action} due to {len(open_prs)} Renovate pull request(s)."
         )
         annotations.append(f"Renovate guard {action} due to open Renovate activity")
+
+ai_patch_payload, ai_annotations, ai_warnings = run_ai_patch_recovery(
+    payload,
+    workspace_root=workspace_root,
+)
+if ai_annotations:
+    annotations.extend(ai_annotations)
+if ai_warnings:
+    warnings.extend(ai_warnings)
+if ai_patch_payload is not None:
+    ai_patch_result = ai_patch_payload
 
 status = "updated" if (resolved_entries or skipped_entries or unknown_entries) else "unchanged"
 status_override = None
@@ -987,6 +1335,9 @@ if pr_section:
 
 if runtime_info:
     response["runtime"] = runtime_info
+
+if ai_patch_result is not None:
+    response["ai_patch_recovery"] = ai_patch_result
 
 try:
     write_step_summary(response)
