@@ -1,0 +1,42 @@
+mode:
+  strategy: require
+  max_bump: patch
+  include_dev: false
+  min_severity: high
+  abandoned: report
+
+filters:
+  exclude_packages: []
+  only_packages: []
+
+pr:
+  branch_prefix: "deps/"
+  base: main
+  title: "sec: composer security updates"
+  labels: ["security", "automated"]
+  draft: false
+
+production:
+  branch: main
+  workflow_sync: false
+
+runtime:
+  php:
+    version: "8.3"
+
+git:
+  actor:
+    username: sentinel-bot
+    email: sentinel-bot@example.com
+    token_secret: COMPOSER_SENTINEL_TOKEN
+
+merge_policy:
+  allow_auto_merge: true
+  force: false
+  merge_method: squash
+
+self_update:
+  enabled: false
+
+sync:
+  enable: false

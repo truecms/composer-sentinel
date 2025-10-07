@@ -1,0 +1,36 @@
+{
+  "name": "sentinel/patch-failure-fixture",
+  "description": "Minimal Composer project that triggers a deterministic patch failure for Sentinel integration tests.",
+  "type": "project",
+  "license": "MIT",
+  "minimum-stability": "dev",
+  "prefer-stable": true,
+  "repositories": [
+    {
+      "type": "path",
+      "url": "packages/example-module"
+    }
+  ],
+  "require": {
+    "php": "^8.2",
+    "cweagans/composer-patches": "^1.7",
+    "sentinel/example-module": "1.0.0"
+  },
+  "config": {
+    "allow-plugins": {
+      "cweagans/composer-patches": true
+    }
+  },
+  "extra": {
+    "enable-patching": true,
+    "composer-exit-on-patch-failure": true,
+    "patchLevel": {
+      "sentinel/example-module": "-p1"
+    },
+    "patches": {
+      "sentinel/example-module": {
+        "Outdated fix that no longer applies": "patches/outdated-example.patch"
+      }
+    }
+  }
+}
