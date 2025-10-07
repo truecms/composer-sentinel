@@ -25,7 +25,7 @@
 - [X] T014 [P] Implement `InvestigationStep` dataclass in `src/ai_patch_recovery/models/step.py` capturing action enums, sources, and file change descriptors.
 - [X] T015 [P] Implement `PatchAdjustmentCandidate` dataclass in `src/ai_patch_recovery/models/candidate.py` encoding replacement URLs, guardrail flag, and composer command list.
 - [X] T016 [P] Implement `ActionSummarySnapshot` dataclass in `src/ai_patch_recovery/models/summary.py` with convenience methods for Markdown rendering data.
-- [ ] T017 Implement JSONL logging utilities in `src/ai_patch_recovery/logging.py` to append, read, and summarise investigation steps, including log path discovery in `$RUNNER_TEMP`.
+- [X] T017 Implement JSONL logging utilities in `src/ai_patch_recovery/logging.py` to append, read, and summarise investigation steps, including log path discovery in `$RUNNER_TEMP`.
 - [ ] T018 Implement prompt builder in `src/ai_patch_recovery/prompt.py` assembling context, allowed/prohibited actions, evidence requirements, and output schema per research decisions.
 - [ ] T019 Implement OpenAI client wrapper with exponential backoff retry in `src/ai_patch_recovery/client.py`, supporting dry-run mode for tests.
 - [ ] T020 Implement Composer patch executor in `src/ai_patch_recovery/composer.py` to run guarded patch removals/updates and re-run the original composer command.
