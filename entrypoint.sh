@@ -45,6 +45,49 @@ has_flag() {
   return 1
 }
 
+setup_ai_environment() {
+  # Ensure RUNNER_TEMP exists so the AI helper can persist investigation logs.
+  local runner_dir="${RUNNER_TEMP:-}"
+  if [[ -n "${runner_dir}" ]]; then
+    if [[ ! -d "${runner_dir}" ]]; then
+      if ! mkdir -p "${runner_dir}" 2>/dev/null; then
+        runner_dir=""
+      fi
+    fi
+  fi
+
+  if [[ -z "${runner_dir}" ]]; then
+    runner_dir="$(mktemp -d /tmp/sentinel-runner-XXXXXX)"
+    export RUNNER_TEMP="${runner_dir}"
+  else
+    export RUNNER_TEMP="${runner_dir}"
+  fi
+
+  local log_path="${RUNNER_TEMP%/}/sentinel-ai-log.jsonl"
+  export SENTINEL_AI_LOG_PATH="${log_path}"
+
+  # Guarantee the GitHub summary destination exists; fall back to RUNNER_TEMP when absent.
+  local summary_path="${GITHUB_STEP_SUMMARY:-}"
+  if [[ -n "${summary_path}" ]]; then
+    if ! mkdir -p "$(dirname "${summary_path}")" 2>/dev/null; then
+      summary_path=""
+    fi
+  fi
+
+  if [[ -z "${summary_path}" ]]; then
+    summary_path="${RUNNER_TEMP%/}/github-step-summary.md"
+    export GITHUB_STEP_SUMMARY="${summary_path}"
+  fi
+
+  # Keep Python imports stable when executed from arbitrary working directories.
+  if [[ -d "${COMPOSER_SENTINEL_ROOT}" ]]; then
+    case ":${PYTHONPATH:-}:" in
+      *:"${COMPOSER_SENTINEL_ROOT}":*) ;;
+      *) export PYTHONPATH="${COMPOSER_SENTINEL_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" ;;
+    esac
+  fi
+}
+
 create_sentinel_request() {
   local output="$1"
   python3 - "$output" <<'PY'
@@ -1509,6 +1552,157 @@ def perform_run() -> Outcome:
     )
 
 
+def _coerce_bool(value: Optional[str]) -> Optional[bool]:
+    if value is None:
+        return None
+    candidate = value.strip().lower()
+    if candidate in {"1", "true", "yes", "on"}:
+        return True
+    if candidate in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+def _load_json_env(name: str) -> Optional[Dict[str, Any]]:
+    raw_value = os.environ.get(name)
+    if not raw_value or not raw_value.strip():
+        return None
+    try:
+        loaded = json.loads(raw_value)
+    except json.JSONDecodeError as exc:
+        warning(f"Failed to parse {name}: {exc}")
+        return None
+    if isinstance(loaded, dict):
+        return loaded
+    warning(f"Expected {name} to decode to an object; received {type(loaded).__name__}.")
+    return None
+
+
+def _build_ai_patch_payload(workspace: Path) -> Optional[Dict[str, Any]]:
+    sessions: List[Dict[str, Any]] = []
+
+    sessions_env = os.environ.get("SENTINEL_AI_SESSIONS")
+    if sessions_env and sessions_env.strip():
+        try:
+            raw_sessions = json.loads(sessions_env)
+        except json.JSONDecodeError as exc:
+            warning(f"Failed to parse SENTINEL_AI_SESSIONS: {exc}")
+            raw_sessions = []
+        if isinstance(raw_sessions, list):
+            for idx, raw_config in enumerate(raw_sessions):
+                if not isinstance(raw_config, dict):
+                    warning(f"Ignoring AI session #{idx} because configuration is not an object")
+                    continue
+                composer_command = raw_config.get("composer_command")
+                if not isinstance(composer_command, str) or not composer_command.strip():
+                    warning(f"AI session #{idx} missing composer_command; skipping")
+                    continue
+                session: Dict[str, Any] = {"composer_command": composer_command.strip()}
+                for key in (
+                    "workspace",
+                    "failure_log_path",
+                    "failure_snippet",
+                    "failure_signature",
+                    "policy_context_file",
+                    "dry_run_response",
+                    "openai_model",
+                    "openai_organization",
+                    "openai_base_url",
+                ):
+                    value = raw_config.get(key)
+                    if isinstance(value, str) and value.strip():
+                        session[key] = value.strip()
+                policy_context_value = raw_config.get("policy_context")
+                if isinstance(policy_context_value, dict):
+                    session["policy_context"] = policy_context_value
+                allow_major_value = raw_config.get("allow_major")
+                if isinstance(allow_major_value, bool):
+                    session["allow_major"] = allow_major_value
+                sessions.append(session)
+        elif sessions_env.strip():
+            warning("SENTINEL_AI_SESSIONS did not contain a JSON array; ignoring custom sessions")
+
+    if not sessions:
+        composer_command_env = os.environ.get("SENTINEL_AI_FAILURE_COMMAND")
+        if composer_command_env and composer_command_env.strip():
+            session: Dict[str, Any] = {"composer_command": composer_command_env.strip()}
+
+            workspace_override = os.environ.get("SENTINEL_AI_WORKSPACE")
+            if workspace_override and workspace_override.strip():
+                session["workspace"] = workspace_override.strip()
+
+            failure_log_env = os.environ.get("SENTINEL_AI_FAILURE_LOG_PATH")
+            if failure_log_env and failure_log_env.strip():
+                session["failure_log_path"] = failure_log_env.strip()
+
+            failure_snippet_env = os.environ.get("SENTINEL_AI_FAILURE_SNIPPET")
+            if failure_snippet_env and failure_snippet_env.strip():
+                session["failure_snippet"] = failure_snippet_env.strip()
+
+            failure_sig_env = os.environ.get("SENTINEL_AI_FAILURE_SIGNATURE")
+            if failure_sig_env and failure_sig_env.strip():
+                session["failure_signature"] = failure_sig_env.strip()
+
+            policy_context = _load_json_env("SENTINEL_AI_POLICY_CONTEXT")
+            if policy_context:
+                session["policy_context"] = policy_context
+
+            policy_context_file_env = os.environ.get("SENTINEL_AI_POLICY_CONTEXT_FILE")
+            if policy_context_file_env and policy_context_file_env.strip():
+                session["policy_context_file"] = policy_context_file_env.strip()
+
+            allow_major_env = _coerce_bool(os.environ.get("SENTINEL_AI_ALLOW_MAJOR"))
+            if allow_major_env is not None:
+                session["allow_major"] = allow_major_env
+
+            openai_model_env = (
+                os.environ.get("SENTINEL_AI_OPENAI_MODEL")
+                or os.environ.get("INPUT_OPENAI_MODEL")
+            )
+            if openai_model_env and openai_model_env.strip():
+                session["openai_model"] = openai_model_env.strip()
+
+            openai_org_env = (
+                os.environ.get("SENTINEL_AI_OPENAI_ORGANIZATION")
+                or os.environ.get("INPUT_OPENAI_ORGANIZATION")
+            )
+            if openai_org_env and openai_org_env.strip():
+                session["openai_organization"] = openai_org_env.strip()
+
+            openai_base_env = (
+                os.environ.get("SENTINEL_AI_OPENAI_BASE_URL")
+                or os.environ.get("INPUT_OPENAI_BASE_URL")
+            )
+            if openai_base_env and openai_base_env.strip():
+                session["openai_base_url"] = openai_base_env.strip()
+
+            dry_run_env = os.environ.get("SENTINEL_AI_DRY_RUN_RESPONSE")
+            if dry_run_env and dry_run_env.strip():
+                session["dry_run_response"] = dry_run_env.strip()
+
+            sessions.append(session)
+
+    if not sessions:
+        return None
+
+    payload: Dict[str, Any] = {"sessions": sessions}
+
+    log_hint = os.environ.get("SENTINEL_AI_LOG_PATH")
+    if log_hint and log_hint.strip():
+        payload["log_hint"] = log_hint.strip()
+
+    summary_hint = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_hint and summary_hint.strip():
+        payload["summary_path"] = summary_hint.strip()
+
+    # Ensure each session defaults to the current workspace when unspecified.
+    for session in payload["sessions"]:
+        if "workspace" not in session:
+            session["workspace"] = str(workspace)
+
+    return payload
+
+
 outcome = perform_run()
 
 workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
@@ -1578,6 +1772,10 @@ payload = {
         "status": outcome.pr_status,
     },
 }
+
+ai_patch_payload = _build_ai_patch_payload(workspace)
+if ai_patch_payload:
+    payload["ai_patch_recovery"] = ai_patch_payload
 
 output_path = Path(os.environ.get("SENTINEL_REQUEST_PATH"))
 output_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -2003,6 +2201,8 @@ main() {
 
   local command="$1"
   shift || true
+
+  setup_ai_environment
 
   case "${command}" in
     sentinel)
