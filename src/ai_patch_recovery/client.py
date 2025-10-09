@@ -8,13 +8,27 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from openai import (  # type: ignore[import-untyped]
-    APIConnectionError,
-    APIError,
-    APITimeoutError,
-    OpenAI,
-    RateLimitError,
-)
+try:
+    from openai import (  # type: ignore[import-untyped]
+        APIConnectionError,
+        APIError,
+        APITimeoutError,
+        OpenAI,
+        RateLimitError,
+    )
+    _OPENAI_AVAILABLE = True
+except ModuleNotFoundError:  # pragma: no cover - exercised in CI sanity checks
+    APIConnectionError = APIError = APITimeoutError = RateLimitError = RuntimeError  # type: ignore[assignment]
+
+    class _OpenAIStub:  # pragma: no cover - only used when dependency missing
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise ModuleNotFoundError(
+                "The 'openai' package is required for live AI requests. "
+                "Install it or configure SENTINEL_AI_PATCH_MOCK_RESPONSE_PATH for dry-run tests."
+            )
+
+    OpenAI = _OpenAIStub  # type: ignore[assignment]
+    _OPENAI_AVAILABLE = False
 
 from .logging import record_rate_limit_event
 
