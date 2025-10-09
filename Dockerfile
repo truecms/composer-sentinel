@@ -1,5 +1,8 @@
 FROM python:3.11-slim
 
+# TARGETARCH is supplied by BuildKit during multi-arch builds; fall back to amd64 when unset.
+ARG TARGETARCH
+
 ARG DEBIAN_FRONTEND=noninteractive
 ARG COMPOSER_VERSION=2.8.1
 ARG YQ_VERSION=4.44.3
@@ -57,8 +60,15 @@ RUN pip install --no-cache-dir \
     openai==2.2.0 \
     httpx==0.28.1
 
-RUN curl -sSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
-    -o /usr/local/bin/yq \
+RUN set -eux; \
+    YQ_ARCH="${TARGETARCH:-amd64}"; \
+    case "${YQ_ARCH}" in \
+        amd64) YQ_ARCH="amd64" ;; \
+        arm64|aarch64) YQ_ARCH="arm64" ;; \
+        *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -sSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${YQ_ARCH}" \
+        -o /usr/local/bin/yq \
     && chmod +x /usr/local/bin/yq \
     && yq --version
 
