@@ -145,3 +145,20 @@ templates/
   - `pytest .tests/integration` ✅
   - `bats .tests/contract` ✅
   - `bash .tests/perf/test_large_lockfile.sh` ✅
+
+## ARM Runner Enablement Blueprint (October 2025)
+**Objective**: Extend Composer Sentinel to run natively on GitHub Actions `ubuntu-24.04-arm64` runners and guide consuming projects to adopt the multi-architecture flow without breaking existing AMD64 automation.
+
+### Repository Strategy
+1. **Dependency Audit** – Catalogue Docker base layers, Python wheels, and shell utilities for ARM64 support; document any blockers in `research.md` and define mitigation (compile from source, swap packages, or gate features).
+2. **Multi-Arch Image Build** – Introduce `docker buildx` workflow updates so the Sentinel image publishes `linux/amd64` and `linux/arm64` variants with consistent tags, retaining reproducible pinning in the root `Dockerfile`.
+3. **Workflow Matrix Expansion** – Update internal CI to run unit/integration suites on both architectures and capture comparative runtime metrics for future optimisation notes.
+4. **Runtime Validation** – Execute smoke tests on ARM runners (patch recovery path, composer retry loop, OpenAI dry-run) and record findings in `research.md` and `quickstart.md` so operators know expected behaviours.
+5. **Release & Observability** – Add changelog and documentation callouts describing the multi-arch rollout, including troubleshooting guidance for ARM-specific dependency quirks.
+6. **Agent Prompt Alignment** – Update `.codex/prompts/sentinel_embed.md` to instruct Codex to prefer ARM-based GitHub Actions runners when recommending or generating workflow snippets.
+
+### Target Project Strategy
+1. **Template Updates** – Modify `examples/workflows/composer-sentinel*.yml` so adopter repositories can opt into the same runner matrix (default AMD64 + optional ARM64 job) with clear environment variable expectations.
+2. **Adoption Playbook** – Document rollout steps for downstream projects (matrix toggle, cache key shims, fallbacks) inside `quickstart.md` and `docs/composer-sentinel-spec-v3.md` so maintainers can schedule migrations confidently.
+3. **Monitoring Hooks** – Recommend tagging durable PRs or workflow summaries with architecture metadata to spot divergence between AMD64 and ARM64 runs during the staged rollout.
+4. **Feedback Loop** – Capture ARM migration issues surfaced by target projects in `specs/003-i-need-to/research.md` and incorporate mitigations into subsequent Sentinel releases.

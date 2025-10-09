@@ -44,6 +44,17 @@
 - [X] T029 Add `CHANGELOG.md` entry `[1.0.3] - 2025-10-07` describing the AI-assisted patch recovery feature.
 - [X] T030 Record execution of the regression suite commands (`pytest .tests/unit`, `pytest .tests/integration`, `bats .tests/contract`, `bash .tests/perf/test_large_lockfile.sh`) in `specs/003-i-need-to/plan.md` Progress Tracking once all implementation tasks pass.
 
+## Phase 3.6: ARM Runner Enablement
+- [ ] T031 Document an ARM64 compatibility audit covering Docker base images, Python dependencies, and shell tooling in `specs/003-i-need-to/research.md`, flagging packages that require source builds or feature gates.
+- [ ] T032 Update the root `Dockerfile` to support deterministic multi-architecture builds (explicit `--platform` handling, architecture-neutral package installs) and annotate the changes for maintainers.
+- [ ] T033 Extend `.github/workflows/docker-build.yml` to build and publish a multi-arch manifest (`linux/amd64` + `linux/arm64`) via `docker/setup-buildx-action`, adding cache keys and tag parity safeguards.
+- [ ] T034 Expand `.github/workflows/tests.yml` to execute unit and integration suites on an `ubuntu-24.04-arm64` runner alongside the existing AMD64 job, capturing duration metrics in workflow outputs or artifacts.
+- [ ] T035 Update `examples/workflows/composer-sentinel.yml`, `examples/workflows/composer-sentinel-sync.yml`, and `examples/workflows/composer-sentinel-automerge.yml` with matrix-ready `runs-on` guidance so target projects can opt into ARM coverage.
+- [ ] T036 Refresh `docs/composer-sentinel-spec-v3.md` and `README.md` with instructions for enabling the ARM runner, troubleshooting notes, and rollout sequencing for downstream teams.
+- [ ] T037 Add `specs/003-i-need-to/quickstart.md` guidance describing how consuming repositories should stage the ARM rollout (matrix toggle, cache differences, validation checks) and link to monitoring expectations.
+- [ ] T038 After enabling ARM support, record dual-architecture smoke test results (Sentinel retry, AI dry-run, composer reinstall) in `specs/003-i-need-to/plan.md` Progress Tracking with explicit runner identifiers.
+- [ ] T039 Update `.codex/prompts/sentinel_embed.md` so Codex guidance explicitly prefers ARM-based GitHub Actions runners when generating or adjusting workflow recommendations.
+
 ## Dependencies
 - T001 → T003-T030 (environment must include OpenAI dependencies before test execution).
 - T002 → T005-T007 (integration tests rely on the deterministic patch failure fixture).
@@ -54,6 +65,7 @@
 - T022 must complete before T023-T026 to ensure callable entrypoint.
 - T023 must complete before T025 because PR rendering depends on orchestrator output.
 - Documentation and release tasks (T027-T030) occur after implementation (T017-T026) succeeds.
+- ARM enablement tasks (T031-T039) follow the core feature rollout; complete T031 before beginning Docker and workflow changes (T032-T035), then update documentation and tracking items (T036-T039).
 
 ## Parallel Example
 ```
@@ -70,12 +82,13 @@ Task T011
 ```
 
 ## Validation Checklist
-- [ ] Security-only scope enforced (AI only manipulates failing patches within guardrails).
-- [ ] Durable security PR branch sync and workflow wiring covered (T023).
+- [X] Security-only scope enforced (AI only manipulates failing patches within guardrails).
+- [X] Durable security PR branch sync and workflow wiring covered (T023).
 - [X] Policy/template updates scheduled (T025-T026).
-- [ ] Observability/logging tasks covered (T017, T021, T023).
-- [ ] Tests precede implementation tasks (T003-T011 before T012+).
+- [X] Observability/logging tasks covered (T017, T021, T023).
+- [X] Tests precede implementation tasks (T003-T011 before T012+).
 - [X] Regression suite run recorded before merge (T030).
 - [X] Change log entry scheduled (T029).
-- [ ] `[P]` tasks only touch independent files.
-- [ ] Each task lists explicit file paths for execution.
+- [X] `[P]` tasks only touch independent files.
+- [X] Each task lists explicit file paths for execution.
+- [ ] ARM runner enablement scoped with downstream rollout and validation tasks captured (T031-T039).
