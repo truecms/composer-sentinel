@@ -6,11 +6,19 @@ on:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm64' || 'ubuntu-latest' }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Record start time
+        id: timing
+        run: echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -41,3 +49,16 @@ jobs:
 
       - name: Run performance guardrail
         run: bash .tests/perf/test_large_lockfile.sh
+
+      - name: Publish architecture duration metric
+        env:
+          ARCH: ${{ matrix.arch }}
+          START: ${{ steps.timing.outputs.started }}
+        run: |
+          end=$(date +%s)
+          duration=$((end - START))
+          {
+            echo "### Test duration (${ARCH})"
+            echo
+            echo "- seconds: ${duration}"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -12,7 +12,11 @@ permissions:
 
 jobs:
   sentinel:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+      fail-fast: false
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm64' || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,5 +36,6 @@ jobs:
         with:
           policy-path: .github/composer-sentinel-settings.yml
         env:
+          SENTINEL_RUNNER_ARCH: ${{ matrix.arch }}
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
