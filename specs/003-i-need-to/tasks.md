@@ -35,14 +35,14 @@
 ## Phase 3.4: Integration & Workflow Wiring
 - [X] T023 Update `src/sentinel.sh` to detect patch failures, pass context to `ai_patch_recovery.py`, honour exit codes, and maintain durable security PR flow on success/failure.
 - [X] T024 Update `entrypoint.sh` to surface log path environment variables and invoke Python helper binaries within the container PATH.
-- [ ] T025 Update `src/render_pr.py` to append AI investigation findings to the durable PR summary section without overwriting previous runs.
-- [ ] T026 Update `templates/pr_body.md.tmpl` to include an "AI Investigation" block referencing summary links and evidence.
+- [X] T025 Update `src/render_pr.py` to append AI investigation findings to the durable PR summary section without overwriting previous runs.
+- [X] T026 Update `templates/pr_body.md.tmpl` to include an "AI Investigation" block referencing summary links and evidence.
 
 ## Phase 3.5: Documentation, Telemetry & Release Prep
-- [ ] T027 [P] Update `README.md` with setup instructions for providing `OPENAI_API_KEY`, log inspection commands, and failure fallback behaviour.
-- [ ] T028 [P] Update `docs/composer-sentinel-spec-v3.md` with the AI patch recovery flow, logging guarantees, and configuration expectations.
-- [ ] T029 Add `CHANGELOG.md` entry `[1.0.3] - 2025-10-07` describing the AI-assisted patch recovery feature.
-- [ ] T030 Record execution of the regression suite commands (`pytest .tests/unit`, `pytest .tests/integration`, `bats .tests/contract`, `bash .tests/perf/test_large_lockfile.sh`) in `specs/003-i-need-to/plan.md` Progress Tracking once all implementation tasks pass.
+- [X] T027 [P] Update `README.md` with setup instructions for providing `OPENAI_API_KEY`, log inspection commands, and failure fallback behaviour.
+- [X] T028 [P] Update `docs/composer-sentinel-spec-v3.md` with the AI patch recovery flow, logging guarantees, and configuration expectations.
+- [X] T029 Add `CHANGELOG.md` entry `[1.0.3] - 2025-10-07` describing the AI-assisted patch recovery feature.
+- [X] T030 Record execution of the regression suite commands (`pytest .tests/unit`, `pytest .tests/integration`, `bats .tests/contract`, `bash .tests/perf/test_large_lockfile.sh`) in `specs/003-i-need-to/plan.md` Progress Tracking once all implementation tasks pass.
 
 ## Dependencies
 - T001 → T003-T030 (environment must include OpenAI dependencies before test execution).
@@ -72,10 +72,10 @@ Task T011
 ## Validation Checklist
 - [ ] Security-only scope enforced (AI only manipulates failing patches within guardrails).
 - [ ] Durable security PR branch sync and workflow wiring covered (T023).
-- [ ] Policy/template updates scheduled (T025-T026).
+- [X] Policy/template updates scheduled (T025-T026).
 - [ ] Observability/logging tasks covered (T017, T021, T023).
 - [ ] Tests precede implementation tasks (T003-T011 before T012+).
-- [ ] Regression suite run recorded before merge (T030).
-- [ ] Change log entry scheduled (T029).
+- [X] Regression suite run recorded before merge (T030).
+- [X] Change log entry scheduled (T029).
 - [ ] `[P]` tasks only touch independent files.
 - [ ] Each task lists explicit file paths for execution.

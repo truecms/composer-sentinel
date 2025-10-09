@@ -14,7 +14,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional
 
 
 ResolvedEntry = Dict[str, str]
@@ -438,6 +438,7 @@ def render_run_section(
     tables: Dict[str, str],
     annotations: Iterable[str] = (),
     warnings: Iterable[str] = (),
+    ai_summary: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Render a markdown section summarising a Sentinel run."""
 
@@ -460,8 +461,14 @@ def render_run_section(
         lines.append(unknown_section)
         lines.append("")
 
+    ai_lines = _build_ai_investigation_lines(ai_summary)
+
     annotations_list = [item for item in annotations if item]
     warnings_list = [item for item in warnings if item]
+
+    if ai_lines:
+        lines.append("")
+        lines.extend(ai_lines)
 
     if annotations_list:
         lines.extend(["", "### Annotations"])
@@ -548,6 +555,121 @@ def _infer_lists(data: Dict[str, Any]) -> Dict[str, List[Dict[str, str]]]:
     }
 
 
+def _extract_ai_summary(data: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    payload = data.get("ai_patch_recovery")
+    if not isinstance(payload, Mapping):
+        return None
+
+    sessions_raw = payload.get("sessions")
+    if not isinstance(sessions_raw, list):
+        return None
+
+    sessions: List[Dict[str, Any]] = []
+    for session in sessions_raw:
+        if isinstance(session, Mapping):
+            sessions.append(dict(session))
+
+    if not sessions:
+        return None
+
+    cleaned: Dict[str, Any] = dict(payload)
+    cleaned["sessions"] = sessions
+    return cleaned
+
+
+def _build_ai_investigation_lines(ai_summary: Optional[Mapping[str, Any]]) -> List[str]:
+    if not isinstance(ai_summary, Mapping):
+        return []
+
+    sessions_raw = ai_summary.get("sessions")
+    if not isinstance(sessions_raw, list):
+        return []
+
+    sessions: List[Mapping[str, Any]] = [
+        session for session in sessions_raw if isinstance(session, Mapping)
+    ]
+    if not sessions:
+        return []
+
+    lines: List[str] = ["### AI Investigation"]
+    shared_log_path = ai_summary.get("log_path")
+    shared_summary_path = ai_summary.get("summary_path")
+
+    for session in sessions:
+        status_label = _resolve_status_label(session)
+        composer_cmd = str(session.get("composer_command") or "composer command").strip()
+        session_id = str(session.get("session_id") or "unknown").strip()
+
+        lines.append(
+            f"- **{status_label}** for `{composer_cmd}` (Session `{session_id}`)"
+        )
+
+        detail_lines: List[str] = []
+
+        retries_used = session.get("retries_used")
+        if isinstance(retries_used, int):
+            detail_lines.append(f"Retries Used: {retries_used}")
+
+        ai_used = session.get("ai_used")
+        if isinstance(ai_used, bool):
+            detail_lines.append(f"AI Used: {'Yes' if ai_used else 'No'}")
+
+        failure_signature = session.get("failure_signature")
+        if isinstance(failure_signature, str) and failure_signature.strip():
+            detail_lines.append(f"Failure Signature: `{failure_signature.strip()}`")
+
+        summary_ref = session.get("summary_reference") or shared_summary_path
+        if isinstance(summary_ref, str) and summary_ref.strip():
+            detail_lines.append(f"Summary Reference: `{summary_ref.strip()}`")
+
+        log_path = session.get("log_path") or shared_log_path
+        if isinstance(log_path, str) and log_path.strip():
+            detail_lines.append(f"Log: `{log_path.strip()}`")
+
+        return_code = session.get("returncode")
+        if isinstance(return_code, int) and return_code != 0:
+            detail_lines.append(f"Exit Code: {return_code}")
+
+        for detail in detail_lines:
+            lines.append(f"  - {detail}")
+
+        summary_markdown = session.get("summary_markdown")
+        if isinstance(summary_markdown, str):
+            summary_text = summary_markdown.strip()
+        else:
+            summary_text = ""
+
+        if summary_text:
+            lines.append("  - Summary:")
+            lines.extend(_format_blockquote_lines(summary_text, indent="    "))
+
+    return lines
+
+
+def _format_blockquote_lines(markdown: str, *, indent: str = "") -> List[str]:
+    rendered: List[str] = []
+    for raw in markdown.splitlines():
+        line = raw.rstrip()
+        if line:
+            rendered.append(f"{indent}> {line}")
+        else:
+            rendered.append(f"{indent}>")
+    return rendered or [f"{indent}> (no summary details provided)"]
+
+
+def _resolve_status_label(session: Mapping[str, Any]) -> str:
+    label = session.get("status_label")
+    if isinstance(label, str) and label.strip():
+        return label.strip()
+
+    status = session.get("status")
+    if isinstance(status, str) and status.strip():
+        raw = status.strip().replace("-", " ")
+        return raw.title()
+
+    return "Unknown"
+
+
 def _cmd_tables(args: _TablesArgs) -> None:
     data = _load_json(args.input_path)
     lists = _infer_lists(data)
@@ -565,6 +687,7 @@ def _cmd_tables(args: _TablesArgs) -> None:
 def _cmd_append(args: _AppendArgs) -> None:
     data = _load_json(args.input_path)
     lists = _infer_lists(data)
+    ai_summary = _extract_ai_summary(data)
     tables = build_pr_tables(
         lists["resolved"],
         lists["skipped"],
@@ -598,6 +721,7 @@ def _cmd_append(args: _AppendArgs) -> None:
         tables=tables,
         annotations=annotations,
         warnings=warnings,
+        ai_summary=ai_summary,
     )
 
     existing_body = ""
@@ -611,6 +735,7 @@ def _cmd_append(args: _AppendArgs) -> None:
 def _cmd_update_pr(args: _UpdateArgs) -> None:
     data = _load_json(args.input_path)
     lists = _infer_lists(data)
+    ai_summary = _extract_ai_summary(data)
     tables = build_pr_tables(
         lists["resolved"],
         lists["skipped"],
@@ -639,6 +764,7 @@ def _cmd_update_pr(args: _UpdateArgs) -> None:
         tables=tables,
         annotations=annotations,
         warnings=warnings,
+        ai_summary=ai_summary,
     )
 
     client = _github_client_from_env(token=args.token, api_url=args.api_url)

@@ -55,3 +55,37 @@ def test_build_pr_tables_returns_empty_sections_when_no_entries():
 
     # When no advisory data exists the run section should only contain the header.
     assert section.strip() == "## Sentinel Run 123 (2025-10-05T00:00:00Z)"
+
+
+def test_render_run_section_includes_ai_investigation_details():
+    tables = {
+        "resolved": "",
+        "skipped": "",
+        "unknown": "",
+    }
+
+    ai_summary = {
+        "log_path": "/tmp/sentinel-ai-log.jsonl",
+        "sessions": [
+            {
+                "status": "retried-success",
+                "composer_command": "composer install",
+                "session_id": "123e4567-e89b-12d3-a456-426614174000",
+                "retries_used": 1,
+                "ai_used": True,
+                "failure_signature": "abc123",
+                "summary_markdown": "## AI Patch Recovery: Success\n- Applied new patch",
+            }
+        ],
+    }
+
+    section = render_pr.render_run_section(
+        run_id="999",
+        timestamp="2025-10-07T12:34:56Z",
+        tables=tables,
+        ai_summary=ai_summary,
+    )
+
+    assert "### AI Investigation" in section
+    assert "composer install" in section
+    assert "Applied new patch" in section

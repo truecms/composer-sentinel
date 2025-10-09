@@ -79,6 +79,13 @@ truecms/composer-sentinel/
 - GitHub Action summaries and durable PR bodies now share a single remediation table with headers (`Package`, `Advisory`, `CVE`, `Version`, `Severity`, `Reported`). CVE and GHSA identifiers hyperlink to the resolved `advisory_url`, `reported_at` values surface publication timestamps, and Drupal risk labels fill the severity column whenever Composer omits `severity`.
 - Policy exclusions and manual review advisories move to narrative sections beneath the remediation table so the summary contains only one table while still surfacing justification, recommended versions, and Drupal risk details.
 
+### Implementation updates (2025-10-09)
+- `src/sentinel.sh` now detects Composer patch failures, calls `src/ai_patch_recovery.py`, and threads the orchestrator’s status (success, manual-needed, skipped) back into durable PR sections without failing the workflow.
+- `entrypoint.sh` exposes the investigation log path through `RUNNER_TEMP` so both the AI helper and GitHub Action summary link to the same JSONL artefact.
+- The Docker image pins `openai` and `httpx` versions to keep the AI helper reproducible and compliant with the spec’s audit requirements.
+- `templates/pr_body.md.tmpl` and `src/render_pr.py` include an “AI Investigation” block so durable PRs surface summary links and evidence alongside the existing remediation tables.
+- Documentation (`README.md`, quickstart) now calls out the `OPENAI_API_KEY` expectation, log inspection commands, and manual fallback behaviour for exhausted retries or missing credentials.
+
 ---
 
 ## policy file
@@ -687,6 +694,30 @@ echo "Sentinel run completed"
 ```
 
 ---
+
+## ai patch recovery
+
+Sentinel delegates Composer patch remediation to `src/ai_patch_recovery.py` when a durable run fails after applying patches. The helper receives the failing Composer command, failure transcript, relevant policy fragments, and retry budget from `src/sentinel.sh`. The Bash orchestrator preserves the always-green guarantee by wrapping the helper in a best-effort loop: success publishes the updated lockfile; manual-needed and skipped states record guidance without failing the workflow.
+
+### trigger and guardrails
+- Sentinel only enters AI recovery after it has exhausted the deterministic remediation path and confirmed the failure originated from a Composer patch diff (legacy fixtures keep this deterministic).
+- Guardrails block any adjustment that would cross a major version boundary. The helper can propose patch removal or replacement URLs but will abort with a manual follow-up recommendation if the change violates policy.
+- Missing credentials or policy exclusions short-circuit the helper into the `skipped-no-key` or `skipped-policy` terminal states so operators immediately see why automation stopped.
+
+### session lifecycle
+- `src/ai_patch_recovery/models/session.py` tracks session metadata (UUID, composer command, failure signature, retries used, summary reference) and exposes helper methods for the allowed state transitions documented in `specs/003-i-need-to/data-model.md`.
+- Each AI suggestion emits structured `InvestigationStep` records via `src/ai_patch_recovery/logging.py`. Steps serialize to JSON Lines at `$RUNNER_TEMP/sentinel-ai-log.jsonl`, matching `specs/003-i-need-to/contracts/ai-investigation-log.schema.json` so downstream tools can validate the log.
+- `PatchAdjustmentCandidate` instances capture proposed patch replacements and composer command sequences; the orchestrator never executes commands flagged with `requires_major_change=True`.
+
+### evidence and reporting
+- `src/ai_patch_recovery/summary.py` converts the final session snapshot plus investigation steps into Markdown shaped by `contracts/action-summary-template.md`. This content flows into both `GITHUB_STEP_SUMMARY` and the durable PR via `render_pr.py`.
+- The GitHub Action summary now includes a dedicated “AI Patch Recovery” section listing the session status, automated actions, evidence links, file adjustments, and log reference. The PR body template mirrors the same surface with an “AI Investigation” block that points reviewers at the summary and evidence table.
+- `entrypoint.sh` exports the resolved log path so operators can download the JSONL artefact from annotations or copy it into postmortems.
+
+### configuration expectations
+- The helper requires `OPENAI_API_KEY` when calling the OpenAI Chat Completions API. Absence of the key falls back to manual guidance without retried Composer invocations.
+- Sentinel never persists the API key—`OPENAI_API_KEY` is injected via GitHub Secrets at runtime or exported locally when running the container. The log file only contains derived awareness (URLs, prompts, outcomes).
+- Retry behaviour honours the research decision: two exponential backoff attempts on 429/5xx responses before emitting manual follow-up messaging.
 
 ## production ↔ durable branch sync
 
