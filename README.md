@@ -229,6 +229,43 @@ jobs:
   bash .tests/perf/test_large_lockfile.sh
   ```
 
+## AI Patch Recovery
+Sentinel can hand Composer patch failures to the AI patch recovery helper. Provide an OpenAI API key, inspect the JSONL investigation log, and review fallback messaging when automation stops.
+
+### Provide `OPENAI_API_KEY`
+- **Target repositories** – add an `OPENAI_API_KEY` secret alongside the existing Sentinel secrets. The sentinel workflow automatically passes it through; no YAML changes are required.
+- **Local smoke tests** – export the key before running the Docker image:
+  ```bash
+  export OPENAI_API_KEY="sk-your-key"
+  docker run --rm \
+    -e GITHUB_TOKEN=dummy \
+    -e OPENAI_API_KEY="$OPENAI_API_KEY" \
+    -v "$PWD":/workspace \
+    composer-sentinel /entrypoint.sh sentinel fixtures/patch-failure/settings.yml false
+  ```
+- **No-key mode** – omit the secret to verify that Sentinel skips AI remediation while keeping the workflow green. The durable PR summary and workflow logs call out that manual follow-up is required.
+
+### Inspect investigation logs
+- Sentinel writes each AI interaction to `$RUNNER_TEMP/sentinel-ai-log.jsonl`. On GitHub-hosted runners this path appears in the workflow logs and the GitHub Action summary.
+- When testing locally, mount a temp directory and tail the file after the run:
+  ```bash
+  TEMP_DIR="$(mktemp -d)"
+  docker run --rm \
+    -e GITHUB_TOKEN=dummy \
+    -e OPENAI_API_KEY="$OPENAI_API_KEY" \
+    -e RUNNER_TEMP=/tmp/sentinel \
+    -v "$TEMP_DIR":/tmp/sentinel \
+    -v "$PWD":/workspace \
+    composer-sentinel /entrypoint.sh sentinel fixtures/patch-failure/settings.yml false
+  tail -n 20 "$TEMP_DIR/sentinel-ai-log.jsonl"
+  ```
+- The JSONL schema matches `specs/003-i-need-to/contracts/ai-investigation-log.schema.json`; use `jq` or `python -m json.tool` to pretty-print individual entries when debugging.
+
+### Failure fallback behaviour
+- Sentinel attempts one AI-assisted retry. If the helper exhausts retries, proposes an unsafe major upgrade, or lacks an API key, Sentinel exits zero and flags the session as **Manual Follow-up Needed** or **Skipped (No API Key)** in the GitHub summary and durable PR.
+- The summary also links to the investigation log so operators can audit attempted changes.
+- Durable PRs continue to show the standard remediation tables; the new AI investigation block keeps the latest summary and evidence links visible for reviewers.
+
 ## Observability & Escalations
 - **PR Body Append** – `render_pr.py update-pr` appends a new section for every run while preserving history and handles GitHub API retries/pagination.
 - **Unknown Severity Issue** – `null_severity_issue.sh sync` finds or creates a consolidated issue (`composer-sentinel:unknown-severity`) and supports a `--dry-run` preview mode.

@@ -1253,6 +1253,7 @@ if render_pr:
         tables=pr_tables,
         annotations=annotations,
         warnings=warnings,
+        ai_summary=ai_patch_result,
     )
     if pr_section and pr_number_actual:
         token_value = resolve_pr_token(git_actor_payload)

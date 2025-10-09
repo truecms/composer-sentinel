@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+SCRIPT_SOURCE="${BASH_SOURCE[0]}"
+if [[ "${SCRIPT_SOURCE}" == */* ]]; then
+  SCRIPT_DIR_PART="${SCRIPT_SOURCE%/*}"
+  [[ -z "${SCRIPT_DIR_PART}" ]] && SCRIPT_DIR_PART="."
+  SCRIPT_DIR="$(cd "${SCRIPT_DIR_PART}" && pwd)"
+else
+  SCRIPT_DIR="$(pwd)"
+fi
 HOST_SRC_DIR="${SCRIPT_DIR}/src"
 CONTAINER_SRC_DIR="/workspace/src"
 if [[ -d "${CONTAINER_SRC_DIR}" ]]; then
@@ -45,6 +52,40 @@ has_flag() {
   return 1
 }
 
+create_temp_dir() {
+  local prefix="${1:-/tmp/sentinel-runner}"
+
+  if command -v mktemp >/dev/null 2>&1; then
+    mktemp -d "${prefix}-XXXXXX" 2>/dev/null && return 0
+  fi
+
+  if command -v python3 >/dev/null 2>&1; then
+    local python_dir
+    python_dir="$(python3 - "${prefix}" <<'PY'
+import os
+import sys
+import tempfile
+
+prefix = sys.argv[1]
+base_dir, base_prefix = os.path.split(prefix)
+if not base_dir:
+    base_dir = None
+else:
+    os.makedirs(base_dir, exist_ok=True)
+
+path = tempfile.mkdtemp(prefix=(base_prefix or "sentinel") + "-", dir=base_dir)
+print(path, end="")
+PY
+)"
+    if [[ $? -eq 0 && -n "${python_dir}" ]]; then
+      printf '%s\n' "${python_dir}"
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
 setup_ai_environment() {
   # Ensure RUNNER_TEMP exists so the AI helper can persist investigation logs.
   local runner_dir="${RUNNER_TEMP:-}"
@@ -57,8 +98,13 @@ setup_ai_environment() {
   fi
 
   if [[ -z "${runner_dir}" ]]; then
-    runner_dir="$(mktemp -d /tmp/sentinel-runner-XXXXXX)"
-    export RUNNER_TEMP="${runner_dir}"
+    if runner_dir="$(create_temp_dir "/tmp/sentinel-runner")"; then
+      export RUNNER_TEMP="${runner_dir}"
+    else
+      runner_dir="${TMPDIR:-/tmp}/sentinel-runner"
+      mkdir -p "${runner_dir}" 2>/dev/null || runner_dir="/tmp"
+      export RUNNER_TEMP="${runner_dir}"
+    fi
   else
     export RUNNER_TEMP="${runner_dir}"
   fi
@@ -69,7 +115,13 @@ setup_ai_environment() {
   # Guarantee the GitHub summary destination exists; fall back to RUNNER_TEMP when absent.
   local summary_path="${GITHUB_STEP_SUMMARY:-}"
   if [[ -n "${summary_path}" ]]; then
-    if ! mkdir -p "$(dirname "${summary_path}")" 2>/dev/null; then
+    local summary_dir
+    if [[ "${summary_path}" == */* ]]; then
+      summary_dir="${summary_path%/*}"
+    else
+      summary_dir="."
+    fi
+    if ! mkdir -p "${summary_dir}" 2>/dev/null; then
       summary_path=""
     fi
   fi
