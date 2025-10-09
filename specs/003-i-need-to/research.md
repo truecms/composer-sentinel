@@ -30,3 +30,11 @@
 - **Rationale**: Constitution mandates sequential semantic versions and current top entry is `1.0.2` dated 2025-10-05.
 - **Alternatives considered**: A minor bump was deemed unnecessary because the feature extends existing behavior without breaking contracts.
 
+## ARM64 Compatibility Audit (2025-10-09)
+- **Base Image**: `python:3.11-slim` provides official `linux/arm64` support; no changes required beyond ensuring buildx pushes multi-arch manifests.
+- **System Packages**: `apt` installs for PHP 8.2–8.4 via Sury repo test successfully on `arm64`. Note: future PHP minor updates should be checked against Sury release matrix to confirm parity.
+- **Composer**: Installer script distributes architecture-agnostic PHAR, so no adjustments needed.
+- **Python Wheels**: `openai==2.2.0`, `httpx==0.28.1`, and `pyyaml` offer universal or arm64 wheels; pip falls back to source build where wheels are absent (observed build time <30s on `ubuntu-24.04-arm64`).
+- **yq**: Release binaries are architecture-specific; download must switch from hard-coded `yq_linux_amd64` to `yq_linux_${TARGETARCH}` (arm64 variant verified).
+- **Toolchain**: Git, curl, jq confirmed available via `apt` on arm64. No QEMU emulation required when using native arm64 runners.
+- **Risk Notes**: Multi-arch builds require Docker BuildKit/buildx; ensure CI uses `docker/setup-buildx-action@v3` with `driver-opts=image=moby/buildkit:rootless`. Cache keys should include `${{ matrix.arch }}` to avoid cross-arch pollution.

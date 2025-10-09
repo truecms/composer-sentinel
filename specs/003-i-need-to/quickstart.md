@@ -26,3 +26,10 @@
 ## Expected Outcome
 - Successful or manual-needed status is clearly reported without failing the overall workflow.
 - All automated changes are traceable via the investigation log and GitHub Action summary.
+
+## ARM Runner Rollout Checklist
+1. **Enable matrix** – Add `matrix.arch: [amd64, arm64]` to Sentinel workflows with `runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm64' || 'ubuntu-latest' }}`.
+2. **Cache keys** – Include `${{ matrix.arch }}` (or an equivalent environment variable) in Composer caches, Docker build caches, and any workflow-level caches to avoid cross-architecture reuse.
+3. **Secrets parity** – Reconfirm that all required secrets (`COMPOSER_SENTINEL_TOKEN`, `SENTINEL_DOCKER_*`, optional `OPENAI_API_KEY`) are scoped to repository-level access for both runner types.
+4. **Monitoring** – Watch per-architecture duration metrics in the workflow summary and ensure durable PRs show the `SENTINEL_RUNNER_ARCH` environment value.
+5. **Rollback plan** – If a dependency fails on arm64, temporarily remove `arm64` from the matrix, document the failure in the Sentinel runbook, and open an issue to revisit once upstream support lands.

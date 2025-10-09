@@ -145,6 +145,9 @@ templates/
   - `pytest .tests/integration` ✅
   - `bats .tests/contract` ✅
   - `bash .tests/perf/test_large_lockfile.sh` ✅
+- **2025-10-09** – Multi-arch smoke tests (Docker Desktop):
+  - `linux/amd64` (`composer-sentinel:amd64-test`) – `sentinel-request.json` contract run returned durable PR summary without errors.
+  - `linux/arm64` (`composer-sentinel:arm64-test`) – matching contract run succeeded with identical output.
 
 ## ARM Runner Enablement Blueprint (October 2025)
 **Objective**: Extend Composer Sentinel to run natively on GitHub Actions `ubuntu-24.04-arm64` runners and guide consuming projects to adopt the multi-architecture flow without breaking existing AMD64 automation.

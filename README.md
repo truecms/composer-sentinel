@@ -229,6 +229,22 @@ jobs:
   bash .tests/perf/test_large_lockfile.sh
   ```
 
+## GitHub Actions Runner Architecture
+- **Prefer ARM64 + AMD64**: The published Docker image ships as a multi-arch manifest. Run Sentinel workflows on both `ubuntu-latest` (amd64) and `ubuntu-24.04-arm64` to catch platform-specific issues and benefit from ARM runner availability.
+- **Matrix template**:
+  ```yaml
+  strategy:
+    matrix:
+      arch: [amd64, arm64]
+    fail-fast: false
+  runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm64' || 'ubuntu-latest' }}
+  env:
+    SENTINEL_RUNNER_ARCH: ${{ matrix.arch }}
+  ```
+  Remove `arm64` temporarily if a dependency blocks the rollout, but plan to re-enable once upstream support lands.
+- **Cache hygiene**: Append `${{ matrix.arch }}` to Composer cache keys, Docker build cache scopes, and any workflow matrix outputs to avoid cross-architecture pollution.
+- **Monitoring**: Workflow summaries now report per-architecture duration metrics, and Sentinel surfaces `SENTINEL_RUNNER_ARCH` in durable PR summaries so teams can correlate findings with the executing runner.
+
 ## AI Patch Recovery
 Sentinel can hand Composer patch failures to the AI patch recovery helper. Provide an OpenAI API key, inspect the JSONL investigation log, and review fallback messaging when automation stops.
 

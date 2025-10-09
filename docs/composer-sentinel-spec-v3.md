@@ -85,6 +85,16 @@ truecms/composer-sentinel/
 - The Docker image pins `openai` and `httpx` versions to keep the AI helper reproducible and compliant with the spec’s audit requirements.
 - `templates/pr_body.md.tmpl` and `src/render_pr.py` include an “AI Investigation” block so durable PRs surface summary links and evidence alongside the existing remediation tables.
 - Documentation (`README.md`, quickstart) now calls out the `OPENAI_API_KEY` expectation, log inspection commands, and manual fallback behaviour for exhausted retries or missing credentials.
+- Docker build pipeline uses Buildx/QEMU to produce a single multi-architecture manifest (`linux/amd64`, `linux/arm64`) while guarding cache scopes per architecture so tag parity stays intact.
+- Tests execute on both `ubuntu-latest` (amd64) and `ubuntu-24.04-arm64`, publishing per-architecture duration metrics to the workflow summary for performance tracking.
+
+## runner architecture support
+
+- **Default matrix**: Sentinel workflows now recommend a `matrix.arch` strategy of `[amd64, arm64]`, mapping to `runs-on: ubuntu-latest` for amd64 and `runs-on: ubuntu-24.04-arm64` for arm64. Consumers can temporarily drop the arm64 entry by setting `matrix.arch: [amd64]` during phased rollouts.
+- **Multi-arch image**: Docker releases must be built with `docker/setup-buildx-action` and `--platform linux/amd64,linux/arm64`, using cache scopes containing the architecture string to prevent digest collisions across runners.
+- **Environment wiring**: Workflows expose `SENTINEL_RUNNER_ARCH=${{ matrix.arch }}` so durable PRs and job summaries can attribute findings to the executing architecture.
+- **Cache hygiene**: Composer caches, GitHub Actions caches, and Docker layer caches must include `${{ matrix.arch }}` (or equivalent) in their keys to avoid cross-architecture reuse that would corrupt builds.
+- **Operational guidance**: Downstream repositories should monitor the durable PR summary and workflow duration metrics during the ARM rollout, reverting to amd64-only if language extensions or Composer plugins lack arm64 support. Document deviations in Sentinel runbooks to feed back into future image iterations.
 
 ---
 
