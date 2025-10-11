@@ -124,7 +124,25 @@ if not (workspace / ".git").exists():
     error("Workspace is not a git repository; cannot perform sync")
     sys.exit(67)
 
-# Fetch both branches
+# Ensure durable base branch exists upstream before attempting to sync
+remote_branch = run(
+    ["git", "ls-remote", "--heads", "origin", pr_base],
+    capture_output=True,
+)
+if remote_branch.returncode != 0:
+    details = remote_branch.stderr or remote_branch.stdout or "ls-remote failed"
+    error(
+        f"Failed to query origin for durable base '{pr_base}': {details.strip()}"
+    )
+    sys.exit(69)
+
+if not (remote_branch.stdout or "").strip():
+    warning(
+        f"Durable base branch '{pr_base}' not found on origin; skipping fast-forward"
+    )
+    sys.exit(0)
+
+# Fetch both branches now that we know the base exists
 run(["git", "fetch", "--prune", "origin", pr_base, production_branch], check=True)
 
 # Determine if fast-forward is possible
