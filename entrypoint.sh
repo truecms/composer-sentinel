@@ -2219,6 +2219,14 @@ else:
 
 pr_base = policy_pr_base or production_branch
 
+merge_strategy = (
+    os.environ.get("INPUT_MERGE_STRATEGY")
+    or os.environ.get("INPUT_MERGE-STRATEGY")
+    or "merge"
+).strip().lower()
+if merge_strategy not in {"merge", "ff-only"}:
+    merge_strategy = "merge"
+
 git_actor_username: Optional[str] = None
 git_actor_token_secret: Optional[str] = None
 if isinstance(policy_data, dict):
