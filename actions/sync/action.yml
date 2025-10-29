@@ -1,5 +1,5 @@
 name: "Composer Sentinel Sync"
-description: "Fast-forward durable PR base from production branch."
+description: "Sync durable PR base from production branch (merge by default)."
 author: "truecms"
 inputs:
   policy-path:
@@ -10,6 +10,10 @@ inputs:
     description: "Override production branch for sync (optional)."
     required: false
     default: ""
+  merge-strategy:
+    description: "How to sync production into pr.base (merge | ff-only). Default: merge"
+    required: false
+    default: "merge"
 branding:
   icon: "arrow-up"
   color: "blue"
@@ -18,4 +22,3 @@ runs:
   image: "../../Dockerfile"
   args:
     - "sync"
-
