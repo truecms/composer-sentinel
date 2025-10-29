@@ -1930,6 +1930,15 @@ else:
 
 pr_base = policy_pr_base or production_branch
 
+# Read merge strategy from action inputs; default to 'merge'.
+merge_strategy = (
+    os.environ.get("INPUT_MERGE_STRATEGY")
+    or os.environ.get("INPUT_MERGE-STRATEGY")
+    or "merge"
+).strip().lower()
+if merge_strategy not in {"merge", "ff-only"}:
+    merge_strategy = "merge"
+
 git_actor_username: Optional[str] = None
 git_actor_token_secret: Optional[str] = None
 if isinstance(policy_data, dict):
@@ -1953,6 +1962,7 @@ payload: Dict[str, Any] = {
     "policy_path": str(policy_path),
     "production_branch": production_branch,
     "pr_base": pr_base,
+    "merge_strategy": merge_strategy,
     "git_actor": {
         "username": git_actor_username,
         "token_secret": git_actor_token_secret or DEFAULT_ACTOR_TOKEN_SECRET,
