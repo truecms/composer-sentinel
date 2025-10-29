@@ -3,7 +3,8 @@ name: Tag Release
 on:
   push:
     branches:
-      - main
+      - 1.x
+      - 2.x
 
 permissions:
   contents: write
@@ -15,8 +16,6 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    env:
-      RELEASE_MAJOR: ${{ vars.RELEASE_MAJOR || '1' }}
 
     steps:
       - name: Checkout repository
@@ -32,7 +31,20 @@ jobs:
 
           git fetch --tags --force
 
-          release_major=${RELEASE_MAJOR:-1}
+          release_branch=${GITHUB_REF_NAME:-}
+
+          if [[ -z "$release_branch" ]]; then
+            echo "Unable to determine release branch from GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+
+          if [[ ! "$release_branch" =~ ^([0-9]+)\.x$ ]]; then
+            echo "Branch '$release_branch' does not match '<major>.x' pattern; skipping" >&2
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          release_major="${BASH_REMATCH[1]}"
 
           existing_tags=$(git tag --points-at HEAD | grep -E "^v${release_major}\\.[0-9]+\\.[0-9]+$" || true)
           if [[ -n "$existing_tags" ]]; then
