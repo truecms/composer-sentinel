@@ -2026,6 +2026,14 @@ else:
 
 pr_base = policy_pr_base or production_branch
 
+merge_strategy = (
+    os.environ.get("INPUT_MERGE_STRATEGY")
+    or os.environ.get("INPUT_MERGE-STRATEGY")
+    or "merge"
+).strip().lower()
+if merge_strategy not in {"merge", "ff-only"}:
+    merge_strategy = "merge"
+
 branch_prefix = extract_branch_prefix(policy_data) or DEFAULT_BRANCH_PREFIX
 main_branch_component = sanitize_branch_component(DEFAULT_BRANCH_COMPONENT)
 branch_name = f"{branch_prefix}{main_branch_component}"
@@ -2234,6 +2242,7 @@ payload: Dict[str, Any] = {
     "policy_path": str(policy_path),
     "production_branch": production_branch,
     "pr_base": pr_base,
+    "merge_strategy": merge_strategy,
     "git_actor": {
         "username": git_actor_username,
         "token_secret": git_actor_token_secret or DEFAULT_ACTOR_TOKEN_SECRET,
