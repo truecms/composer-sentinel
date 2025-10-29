@@ -30,10 +30,12 @@ jobs:
           path: ./.github/actions/composer-sentinel
           token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 
-      - name: Fast-forward pr.base from production.branch
+      - name: Sync pr.base from production.branch (merge by default)
         uses: ./.github/actions/composer-sentinel/actions/sync
         with:
           policy-path: .github/composer-sentinel-settings.yml
+          # Optional: enforce fast-forward only
+          # merge-strategy: ff-only
         env:
           SENTINEL_RUNNER_ARCH: ${{ matrix.arch }}
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
