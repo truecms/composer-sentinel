@@ -690,14 +690,22 @@ echo "Sentinel run completed"
 
 ## production ↔ durable branch sync
 
-When `pr.base` differs from `production.branch`, repositories MUST configure a scheduled GitHub Actions workflow that fast-forwards the durable branch from production (one way). The template workflow (`examples/workflows/composer-sentinel-sync.yml`, copy it to `.github/workflows/composer-sentinel-sync.yml` in the consuming repository; the legacy `.github/workflows/sentinel-sync.yml` name remains supported) performs:
+When `pr.base` differs from `production.branch`, repositories MUST configure a scheduled GitHub Actions workflow that syncs the durable branch from production (one way). By default, the sync action performs a regular merge, which fast‑forwards when possible and creates a merge commit when necessary. Teams that require a linear history can opt into strict fast‑forward with `merge-strategy: ff-only`.
+
+The template workflow (`examples/workflows/composer-sentinel-sync.yml`, copy it to `.github/workflows/composer-sentinel-sync.yml` in the consuming repository; the legacy `.github/workflows/sentinel-sync.yml` name remains supported) performs:
 
 1. Checkout production branch with `actions/checkout`.
 2. Fetch the durable branch (from `pr.base`).
-3. Fast-forward merge production → durable branch.
-4. Push only when the merge succeeds and introduces commits.
+3. Merge production → durable branch (fast‑forward when possible). Use `ff-only` to require fast‑forward.
+4. Push only when the merge introduces commits.
 
 The workflow skips automatically when the branches already match. Sentinel’s own run continues to rebase from `production.branch`, ensuring remediation applies cleanly even if the scheduled sync lags temporarily.
+
+### Action inputs
+
+- `policy-path`: Path to policy file. Default: `.github/composer-sentinel-settings.yml`.
+- `production-branch`: Optional override for production branch.
+- `merge-strategy`: `merge` (default) or `ff-only`. Controls whether the sync allows a merge commit when a fast‑forward isn’t possible.
 
 ## automerge flow
 
