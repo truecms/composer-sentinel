@@ -271,6 +271,32 @@ def find_nearest_root_parent(
     return None
 
 
+def map_to_parent_targets(
+    package: str,
+    root_set: Set[str],
+    revdep: Dict[str, Set[str]],
+) -> List[str]:
+    """Map a vulnerable package to one or more parent update targets (T007).
+
+    Current heuristic (minimal, deterministic):
+    - If the package itself is a root requirement, target the package.
+    - Else, pick the nearest root parent via BFS (see T006). If found, target it.
+    - Else, fall back to the package itself to avoid global updates while still
+      attempting remediation. This keeps the run always-green and explicit.
+
+    Future work (T013) will enrich this with Drupal meta/bundle logic.
+    """
+    p = (package or "").strip().lower()
+    if not p:
+        return []
+    if p in root_set:
+        return [p]
+    nearest = find_nearest_root_parent(p, revdep, root_set)
+    if nearest and nearest[0]:
+        return [nearest[0]]
+    # Fallback: update the vulnerable package explicitly
+    return [p]
+
     # --- Deterministic sorting helpers (T002) ---
 def _norm(value: Any) -> str:
     text = "" if value is None else str(value)
@@ -1363,47 +1389,72 @@ def perform_run() -> Outcome:
     initial_vulnerabilities = dict(vulnerabilities)
 
     if vulnerabilities and composer_path:
-        packages = sorted(vulnerabilities.keys())
-        notice("Attempting composer update for " + ", ".join(packages))
-        update_proc = run(
-            [
-                "composer",
-                "update",
-                "--with-all-dependencies",
-                "--no-interaction",
-                "--no-progress",
-                "--no-scripts",
-                "--no-plugins",
-                *packages,
-            ],
-            cwd=workspace,
-            capture_output=True,
-        )
-        if update_proc.returncode != 0:
-            warning(
-                f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()[:240]}"
-            )
-            for package, entry in vulnerabilities.items():
-                skipped.append(
-                    {
-                        "package": package,
-                        "advisory_id": entry["advisory_id"],
-                        "cve": entry.get("cve") or "",
-                        "advisory_url": entry.get("advisory_url") or "",
-                        "reported_at": entry.get("reported_at") or "",
-                        "severity": entry.get("severity", "unknown"),
-                        "drupal_risk": entry.get("drupal_risk") or "",
-                        "reason": "update-failed",
-                        "justification": update_proc.stderr.strip()[:240],
-                    }
-                )
+        # T007/T008: compute explicit update targets based on parent mapping
+        # Load root sets and reverse dependency graph
+        roots_req, roots_dev = load_root_requires(composer_json)
+        root_union: Set[str] = set(roots_req) | set(roots_dev)
+        revdep = build_revdep_graph(composer_lock)
+
+        parent_mode_raw = (os.environ.get("SENTINEL_PARENT_REMEDIATION") or "auto").strip().lower()
+        parent_mode = "off" if parent_mode_raw in {"off", "disabled", "0", "false", "no"} else "auto"
+
+        target_set: Set[str] = set()
+        mapping_log: List[str] = []
+        for pkg in sorted(vulnerabilities.keys()):
+            targets = map_to_parent_targets(pkg, root_union, revdep) if parent_mode == "auto" else [pkg]
+            for t in targets:
+                if t:
+                    target_set.add(t)
+            if parent_mode == "auto":
+                mapping_log.append(f"{pkg} -> {', '.join(sorted(targets)) if targets else '(none)'}")
+
+        if mapping_log:
+            notice("Parent target mapping: " + "; ".join(mapping_log))
+
+        packages = sorted(target_set)
+        if not packages:
+            notice("No explicit targets computed; skipping composer update (T008)")
         else:
-            if update_proc.stdout:
-                notice(
-                    "composer update output: "
-                    + update_proc.stdout.strip().splitlines()[0][:240]
+            notice("Attempting composer update for " + ", ".join(packages))
+            update_proc = run(
+                [
+                    "composer",
+                    "update",
+                    "--with-all-dependencies",
+                    "--no-interaction",
+                    "--no-progress",
+                    "--no-scripts",
+                    "--no-plugins",
+                    *packages,
+                ],
+                cwd=workspace,
+                capture_output=True,
+            )
+            if update_proc.returncode != 0:
+                warning(
+                    f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()[:240]}"
                 )
-            notice("composer update completed successfully")
+                for package, entry in vulnerabilities.items():
+                    skipped.append(
+                        {
+                            "package": package,
+                            "advisory_id": entry["advisory_id"],
+                            "cve": entry.get("cve") or "",
+                            "advisory_url": entry.get("advisory_url") or "",
+                            "reported_at": entry.get("reported_at") or "",
+                            "severity": entry.get("severity", "unknown"),
+                            "drupal_risk": entry.get("drupal_risk") or "",
+                            "reason": "update-failed",
+                            "justification": update_proc.stderr.strip()[:240],
+                        }
+                    )
+            else:
+                if update_proc.stdout:
+                    notice(
+                        "composer update output: "
+                        + update_proc.stdout.strip().splitlines()[0][:240]
+                    )
+                notice("composer update completed successfully")
     elif not vulnerabilities:
         notice("Skipping composer update because no advisories were detected")
 
