@@ -153,7 +153,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Set
 
 ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
@@ -232,6 +232,190 @@ def load_lock_versions(lock_path: Path) -> Dict[str, str]:
     except json.JSONDecodeError as exc:
         warning(f"Failed to parse composer.lock: {exc}")
     return versions
+
+
+# --- Foundational helpers: root requires + reverse deps (T004–T006) ---
+def load_root_requires(composer_json_path: Path) -> Tuple[Set[str], Set[str]]:
+    """Return (require, require-dev) root package name sets.
+
+    - Reads composer.json if present and parses the `require` and `require-dev` maps.
+    - Returns empty sets if file is missing or invalid.
+    - Only includes dependency names that look like Composer packages (contain '/'),
+      ignoring platform packages like `php`, `ext-*`, and `lib-*`.
+    """
+    req: Set[str] = set()
+    req_dev: Set[str] = set()
+    if not composer_json_path.exists():
+        warning("composer.json not found; root require sets unavailable (T004)")
+        return req, req_dev
+    try:
+        data = json.loads(composer_json_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        warning(f"Failed to parse composer.json (T004): {exc}")
+        return req, req_dev
+
+    def collect(section: str) -> Set[str]:
+        out: Set[str] = set()
+        raw = data.get(section)
+        if isinstance(raw, dict):
+            for name in raw.keys():
+                if not isinstance(name, str):
+                    continue
+                lname = name.strip().lower()
+                if not lname:
+                    continue
+                # Exclude platform packages
+                if lname == "php" or lname.startswith("ext-") or lname.startswith("lib-"):
+                    continue
+                # Heuristic: Composer packages contain a slash
+                if "/" in lname:
+                    out.add(lname)
+        return out
+
+    req = collect("require")
+    req_dev = collect("require-dev")
+    return req, req_dev
+
+
+def build_revdep_graph(composer_lock_path: Path) -> Dict[str, Set[str]]:
+    """Build a reverse dependency graph from composer.lock (T005).
+
+    Returns a mapping: child_package -> {parent_packages} for packages listed in
+    composer.lock `packages` and `packages-dev`. Platform requirements are ignored.
+    """
+    graph: Dict[str, Set[str]] = {}
+    if not composer_lock_path.exists():
+        warning("composer.lock not found; reverse dependency graph unavailable (T005)")
+        return graph
+    try:
+        lock = json.loads(composer_lock_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        warning(f"Failed to parse composer.lock (T005): {exc}")
+        return graph
+
+    all_sections = []
+    for sec in ("packages", "packages-dev"):
+        items = lock.get(sec)
+        if isinstance(items, list):
+            all_sections.extend([p for p in items if isinstance(p, dict)])
+
+    # Known package names present in lock; used to filter platform requirements
+    present: Set[str] = set()
+    for pkg in all_sections:
+        name = pkg.get("name")
+        if isinstance(name, str) and name.strip():
+            present.add(name.strip().lower())
+
+    def add_edge(child: str, parent: str) -> None:
+        if child not in graph:
+            graph[child] = set()
+        graph[child].add(parent)
+
+    for pkg in all_sections:
+        parent_name_raw = pkg.get("name")
+        if not isinstance(parent_name_raw, str) or not parent_name_raw.strip():
+            continue
+        parent = parent_name_raw.strip().lower()
+
+        for req_field in ("require", "require-dev"):
+            reqs = pkg.get(req_field)
+            if not isinstance(reqs, dict):
+                continue
+            for dep_name_raw in reqs.keys():
+                if not isinstance(dep_name_raw, str):
+                    continue
+                dep = dep_name_raw.strip().lower()
+                if not dep or dep == "php" or dep.startswith("ext-") or dep.startswith("lib-"):
+                    continue
+                # Only add edges to packages actually present in lock
+                if dep in present:
+                    add_edge(dep, parent)
+
+    return graph
+
+
+def find_nearest_root_parent(
+    package: str,
+    revdep: Dict[str, Set[str]],
+    root_set: Set[str],
+) -> Optional[Tuple[str, int]]:
+    """Find the nearest root parent for `package` (T006).
+
+    Performs BFS over the reverse dependency graph until a parent in `root_set`
+    is found. Returns (root_parent_name, distance). If none found, returns None.
+    Names are compared case-insensitively using lower-case keys.
+    """
+    start = (package or "").strip().lower()
+    if not start:
+        return None
+    if start in root_set:
+        return (start, 0)
+
+    visited: Set[str] = {start}
+    frontier: List[Tuple[str, int]] = [(start, 0)]
+    while frontier:
+        node, dist = frontier.pop(0)
+        parents = revdep.get(node) or set()
+        for p in sorted(parents):  # sorted for determinism
+            if p in visited:
+                continue
+            if p in root_set:
+                return (p, dist + 1)
+            visited.add(p)
+            frontier.append((p, dist + 1))
+    return None
+
+
+    # --- Deterministic sorting helpers (T002) ---
+def _norm(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return text.strip().lower()
+
+def sort_resolved_entries(entries: List[Dict[str, Any]]) -> None:
+    entries.sort(
+        key=lambda e: (
+            _norm(e.get("package")),
+            _norm(e.get("target_version")),
+            _norm(e.get("advisory_id")),
+            _norm(e.get("cve")),
+        )
+    )
+
+def sort_skipped_entries(entries: List[Dict[str, Any]]) -> None:
+    entries.sort(
+        key=lambda e: (
+            _norm(e.get("package")),
+            _norm(e.get("reason")),
+            _norm(e.get("advisory_id")),
+            _norm(e.get("cve")),
+        )
+    )
+
+def sort_unknown_entries(entries: List[Dict[str, Any]]) -> None:
+    entries.sort(
+        key=lambda e: (
+            _norm(e.get("package")),
+            _norm(e.get("advisory_id")),
+            _norm(e.get("severity")),
+            _norm(e.get("cve")),
+        )
+    )
+
+def sort_parent_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Sort parent candidates deterministically.
+    Primary key: numeric distance asc (missing treated as large),
+    tie-breakers: name asc, type asc. Returns a new list.
+    """
+    def dist(c: Dict[str, Any]) -> int:
+        try:
+            return int(c.get("distance", 1_000_000))
+        except Exception:
+            return 1_000_000
+
+    return sorted(
+        candidates,
+        key=lambda c: (dist(c), _norm(c.get("name")), _norm(c.get("type"))),
+    )
 
 
 
@@ -1417,6 +1601,8 @@ def perform_run() -> Outcome:
                 }
             )
 
+    # Ensure deterministic ordering before reporting
+    sort_resolved_entries(resolved)
     if resolved:
         notice(
             "Resolved advisories: "
@@ -1427,6 +1613,7 @@ def perform_run() -> Outcome:
     else:
         notice("No advisories resolved in this run")
 
+    sort_skipped_entries(skipped)
     if skipped:
         warning(
             "Skipped advisories: "
@@ -1450,6 +1637,8 @@ def perform_run() -> Outcome:
                 "notes": entry.get("title") or "Needs review",
             }
         )
+
+    sort_unknown_entries(unknown)
 
     pr_number = None
     pr_url = None
@@ -1776,6 +1965,14 @@ else:
 policy_path = (workspace / policy_input).resolve()
 policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest() if policy_path.exists() else ""
 
+# Determine parent remediation toggle mode (T001)
+parent_mode_raw = (os.environ.get("SENTINEL_PARENT_REMEDIATION") or "auto").strip().lower()
+if parent_mode_raw in {"off", "disabled", "0", "false", "no"}:
+    parent_mode = "off"
+else:
+    # Treat any other value (including empty/on/true/auto) as auto-enabled
+    parent_mode = "auto"
+
 payload = {
     "repo": os.environ.get("GITHUB_REPOSITORY", "unknown/repo"),
     "run_id": os.environ.get("GITHUB_RUN_ID", "0"),
@@ -1815,7 +2012,9 @@ payload = {
         or os.environ.get("INPUT_RENOVATE-GUARD-MODE")
         or "off"
     ),
-    "renovate_signals": {},
+      "renovate_signals": {},
+      # Feature toggle: parent remediation mode ('auto' by default, 'off' to disable)
+      "parent_remediation_mode": parent_mode,
     "durable_pr": {
         "branch": outcome.branch,
         "base": outcome.pr_base,
