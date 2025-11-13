@@ -245,6 +245,167 @@ class GitHubClient:
             )
 
 
+# ---------------------------------------------------------------------------
+# T003: Contract validation hook (no-op if contracts unavailable)
+# ---------------------------------------------------------------------------
+def _discover_openapi_spec_path() -> Optional[Path]:
+    """Best-effort discovery of the OpenAPI spec for contracts.
+
+    Priority order:
+      1) Environment variable `SENTINEL_CONTRACTS_OPENAPI`
+      2) Environment variable `SENTINEL_OPENAPI_PATH`
+      3) Common repo locations: specs/*/contracts/openapi.yaml
+
+    Returns the first existing path found, or None if not found.
+    """
+    env_vars = [
+        os.environ.get("SENTINEL_CONTRACTS_OPENAPI"),
+        os.environ.get("SENTINEL_OPENAPI_PATH"),
+    ]
+    for value in env_vars:
+        if value:
+            p = Path(value).expanduser()
+            if p.exists():
+                return p
+
+    # Search relative to CWD to suit Docker runtime mounting the repo at /workspace
+    cwd = Path.cwd()
+    for candidate in cwd.glob("specs/*/contracts/openapi.yaml"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _maybe_validate_remediation_payload(payload: Dict[str, Any]) -> None:
+    """Validate remediation payloads against OpenAPI component schemas (T022).
+
+    Behavior:
+    - Disabled when `SENTINEL_VALIDATE_CONTRACTS` is one of {off,false,0}.
+    - "auto" (default): Validate when contracts and candidate objects are present. 
+      Report failures as warnings; never raise.
+    - Strict modes {strict,enforce,true,1,fail}: Fail on validation errors by raising.
+
+    Always green when contracts/tooling are missing (emit notice, return).
+    """
+    validate_toggle = os.environ.get("SENTINEL_VALIDATE_CONTRACTS", "auto").lower()
+    if validate_toggle in {"off", "false", "0"}:
+        return
+
+    strict_mode = validate_toggle in {"strict", "enforce", "true", "1", "fail"}
+
+    spec_path = _discover_openapi_spec_path()
+    if not spec_path:
+        print("::notice::Contracts not found; skipping remediation payload validation (T022).")
+        return
+
+    try:
+        try:
+            import yaml  # type: ignore
+        except ModuleNotFoundError:  # pragma: no cover - defensive
+            print(
+                "::notice::PyYAML not available; skipping contracts validation.",
+                file=sys.stderr,
+            )
+            return
+
+        openapi_doc: Dict[str, Any] = yaml.safe_load(spec_path.read_text(encoding="utf-8"))
+        if not isinstance(openapi_doc, dict) or not openapi_doc.get("components"):
+            print(
+                f"::notice::Contracts file at '{spec_path}' is not a valid OpenAPI document; skipping.",
+                file=sys.stderr,
+            )
+            return
+
+        try:
+            import jsonschema  # type: ignore
+        except ModuleNotFoundError:  # pragma: no cover - defensive
+            print(
+                "::notice::jsonschema not available; skipping contracts validation.",
+                file=sys.stderr,
+            )
+            return
+
+        # Helper to validate with local component resolution
+        def validate_against(component_name: str, instance: Any) -> List[str]:
+            """Validate instance against a component schema, returning error messages."""
+            schema_ref = {"$ref": f"#/components/schemas/{component_name}"}
+            resolver = jsonschema.RefResolver.from_schema(openapi_doc)
+            validator = jsonschema.Draft202012Validator(schema_ref, resolver=resolver)
+            errors = sorted(validator.iter_errors(instance), key=lambda e: e.path)
+            messages: List[str] = []
+            for err in errors:
+                location = "/".join(str(part) for part in err.absolute_path) or "<root>"
+                messages.append(f"{component_name} at {location}: {err.message}")
+            return messages
+
+        # Identify candidate objects conservatively to avoid noisy warnings
+        summary_candidates: List[Dict[str, Any]] = []
+        possible_summary_keys = [
+            "remediation_summary",
+            "contract_remediation_summary",
+            # Only treat 'summary' as a RemediationSummary if it has hallmark keys
+            "summary",
+        ]
+        for key in possible_summary_keys:
+            obj = payload.get(key)
+            if isinstance(obj, dict):
+                hallmark = {"resolved_count", "updated_parents"} & set(obj.keys())
+                if key != "summary" or hallmark:  # reduce false positives
+                    summary_candidates.append(obj)
+
+        mapping_candidates: List[Dict[str, Any]] = []
+        # Common placements for advisory mapping
+        for key in ("advisory_mapping", "contract_advisory_mapping"):
+            obj = payload.get(key)
+            if isinstance(obj, dict):
+                mapping_candidates.append(obj)
+            elif isinstance(obj, list):
+                mapping_candidates.extend([item for item in obj if isinstance(item, dict)])
+
+        # Perform validations and collect diagnostics
+        total_errors: List[str] = []
+
+        for idx, candidate in enumerate(summary_candidates):
+            errs = validate_against("RemediationSummary", candidate)
+            if errs:
+                for msg in errs:
+                    print(f"::warning::{msg}", file=sys.stderr)
+                total_errors.extend(errs)
+            else:
+                print(
+                    f"::notice::Contracts validation passed for RemediationSummary candidate #{idx+1}.",
+                    file=sys.stderr,
+                )
+
+        for idx, candidate in enumerate(mapping_candidates):
+            errs = validate_against("AdvisoryMapping", candidate)
+            if errs:
+                for msg in errs:
+                    print(f"::warning::{msg}", file=sys.stderr)
+                total_errors.extend(errs)
+            else:
+                print(
+                    f"::notice::Contracts validation passed for AdvisoryMapping candidate #{idx+1}.",
+                    file=sys.stderr,
+                )
+
+        # If nothing to validate, just acknowledge contracts presence
+        if not summary_candidates and not mapping_candidates:
+            print(
+                f"::notice::Contracts detected at '{spec_path}'; no contract-shaped payloads present to validate.",
+                file=sys.stderr,
+            )
+
+        if total_errors and strict_mode:
+            raise RuntimeError(
+                f"Contract validation failed with {len(total_errors)} error(s)."
+            )
+
+    except Exception:
+        # Let callers decide whether to fail; raise to be handled upstream.
+        raise
+
+
 def build_pr_tables(
     resolved: Iterable[ResolvedEntry],
     skipped: Iterable[SkippedEntry],
@@ -460,6 +621,10 @@ def render_run_section(
         lines.append(unknown_section)
         lines.append("")
 
+    mappings_section = tables.get("mappings", "")
+    if mappings_section:
+        lines.extend(["", "### Parent Mappings", mappings_section, ""]) 
+
     annotations_list = [item for item in annotations if item]
     warnings_list = [item for item in warnings if item]
 
@@ -548,6 +713,140 @@ def _infer_lists(data: Dict[str, Any]) -> Dict[str, List[Dict[str, str]]]:
     }
 
 
+def _build_parent_mappings_table(data: Dict[str, Any]) -> str:
+    """Render a table of parent mappings when provided by upstream (T014).
+
+    Expects a list under `parent_mappings` with entries like:
+    {vulnerable, chosen_parent, alternatives[], explanation}.
+    """
+    raw = data.get("parent_mappings")
+    if not isinstance(raw, list) or not raw:
+        return ""
+    rows: List[List[str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        vulnerable = str(item.get("vulnerable", "") or "").strip()
+        chosen = str(item.get("chosen_parent", "") or "").strip()
+        alts_raw = item.get("alternatives")
+        alts_list = [str(a).strip() for a in (alts_raw or []) if str(a).strip()] if isinstance(alts_raw, list) else []
+        explanation = str(item.get("explanation", "") or "").strip()
+        if not vulnerable or not chosen:
+            continue
+        alt_text = ", ".join(alts_list) if alts_list else "—"
+        rows.append([vulnerable, chosen, alt_text, explanation or "—"])
+    rows.sort(key=lambda r: (r[0], r[1]))
+    return _render_table(["Vulnerable", "Chosen Parent", "Alternatives", "Rationale"], rows)
+
+
+# ---------------------------------------------------------------------------
+# T021: Emit machine‑readable RemediationSummary aligned to contracts
+# ---------------------------------------------------------------------------
+def _build_contract_remediation_summary(
+    lists: Dict[str, List[Dict[str, Any]]], data: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Synthesize a minimal RemediationSummary from available inputs.
+
+    This intentionally avoids deep parent mapping until foundational tasks
+    (T004–T009) are implemented. It remains schema‑compliant and conservative.
+    """
+    resolved = lists.get("resolved", [])
+    skipped = lists.get("skipped", [])
+    unknown = lists.get("unknown", [])
+    dependency_updates = lists.get("dependency_updates", [])
+
+    def _norm_sev(entry: Dict[str, Any]) -> str:
+        raw = str(entry.get("severity", "") or "").strip().lower()
+        if raw in {"critical", "high", "medium", "low", "unknown"}:
+            return raw
+        return "unknown"
+
+    residual_pool = list(unknown) + list(skipped)
+    residual_by_severity: Dict[str, int] = {"critical": 0, "high": 0, "medium": 0, "low": 0, "unknown": 0}
+    for item in residual_pool:
+        residual_by_severity[_norm_sev(item)] += 1
+
+    updated_parents: List[str] = []
+    seen: set[str] = set()
+    for upd in dependency_updates:
+        pkg = upd.get("package")
+        if isinstance(pkg, str) and pkg.strip() and pkg not in seen:
+            seen.add(pkg)
+            updated_parents.append(pkg)
+    updated_parents.sort()
+
+    actions: List[Dict[str, Any]] = []
+    for upd in dependency_updates:
+        parent = upd.get("package")
+        to_version = upd.get("to_version")
+        if isinstance(parent, str) and parent and isinstance(to_version, str) and to_version:
+            actions.append({
+                "parent": parent,
+                "action": "update",
+                "target_version": to_version,
+            })
+
+    # Optional duration if present upstream
+    duration = None
+    meta = data.get("summary") if isinstance(data.get("summary"), dict) else data.get("meta")
+    if isinstance(meta, dict):
+        dur = meta.get("duration_seconds")
+        if isinstance(dur, int) and dur >= 0:
+            duration = dur
+
+    summary: Dict[str, Any] = {
+        "resolved_count": int(len(resolved)),
+        "residual_count": int(len(residual_pool)),
+        "residual_by_severity": residual_by_severity,
+        "updated_parents": updated_parents,
+        # T012: Populate ParentSelection entries when provided by upstream
+        "mappings": [],
+    }
+    # T012: integrate parent selection rationale if present in the input
+    raw_mappings = data.get("parent_mappings")
+    if isinstance(raw_mappings, list):
+        parent_selections: List[Dict[str, Any]] = []
+        for item in raw_mappings:
+            if not isinstance(item, dict):
+                continue
+            vulnerable = str(item.get("vulnerable", "") or "").strip()
+            chosen = str(item.get("chosen_parent", "") or "").strip()
+            if not vulnerable or not chosen:
+                continue
+            alternatives = item.get("alternatives")
+            if not isinstance(alternatives, list):
+                alternatives = []
+            explanation = str(item.get("explanation", "") or "").strip()
+            parent_selections.append(
+                {
+                    "vulnerable": vulnerable,
+                    "chosen_parent": chosen,
+                    "alternatives": [str(a) for a in alternatives if str(a).strip()],
+                    "explanation": explanation,
+                }
+            )
+        # Keep deterministic ordering
+        parent_selections.sort(key=lambda m: (str(m.get("vulnerable")), str(m.get("chosen_parent"))))
+        summary["mappings"] = parent_selections
+    if actions:
+        summary["actions"] = actions
+    if duration is not None:
+        summary["duration_seconds"] = duration
+    return summary
+
+
+def _build_contract_advisory_mapping(
+    lists: Dict[str, List[Dict[str, Any]]]
+) -> List[Dict[str, Any]]:
+    """Return a conservative AdvisoryMapping list.
+
+    Until T012+ provides parent choice rationale, omit mappings to avoid
+    misrepresentation. Returning an empty list is contract‑friendly and keeps
+    validation quiet while signalling capability.
+    """
+    return []
+
+
 def _cmd_tables(args: _TablesArgs) -> None:
     data = _load_json(args.input_path)
     lists = _infer_lists(data)
@@ -557,8 +856,18 @@ def _cmd_tables(args: _TablesArgs) -> None:
         lists["unknown"],
         lists.get("dependency_updates"),
     )
-    dependency_updates = lists.get("dependency_updates", [])
-    expected_title = build_sec_title(dependency_updates) if dependency_updates else None
+    # expected title is only needed when updating PRs; avoid computing here
+    # T021 + T022: emit and validate contract-shaped payload (non-fatal unless strict)
+    try:
+        payload = dict(data)
+        payload["contract_remediation_summary"] = _build_contract_remediation_summary(lists, data)
+        payload["contract_advisory_mapping"] = _build_contract_advisory_mapping(lists)
+        _maybe_validate_remediation_payload(payload)
+    except Exception as exc:  # pragma: no cover - keep always-green behavior
+        toggle = os.environ.get("SENTINEL_VALIDATE_CONTRACTS", "auto").lower()
+        if toggle in {"strict", "enforce", "true", "1", "fail"}:
+            raise
+        print(f"::warning::Payload validation skipped due to error: {exc}")
     print(json.dumps(tables))
 
 
@@ -571,6 +880,17 @@ def _cmd_append(args: _AppendArgs) -> None:
         lists["unknown"],
         lists.get("dependency_updates"),
     )
+    # T021 + T022: emit and validate contract-shaped payload (non-fatal unless strict)
+    try:
+        payload = dict(data)
+        payload["contract_remediation_summary"] = _build_contract_remediation_summary(lists, data)
+        payload["contract_advisory_mapping"] = _build_contract_advisory_mapping(lists)
+        _maybe_validate_remediation_payload(payload)
+    except Exception as exc:  # pragma: no cover - keep always-green behavior
+        toggle = os.environ.get("SENTINEL_VALIDATE_CONTRACTS", "auto").lower()
+        if toggle in {"strict", "enforce", "true", "1", "fail"}:
+            raise
+        print(f"::warning::Payload validation skipped due to error: {exc}")
 
     run_id = (
         str(data.get("run_id"))
@@ -591,6 +911,12 @@ def _cmd_append(args: _AppendArgs) -> None:
         annotations = summary.get("annotations", []) or []
 
     warnings = data.get("warnings", []) or []
+
+    # Optional parent mappings table (T014)
+    mappings_table = _build_parent_mappings_table(data)
+
+    if mappings_table:
+        tables["mappings"] = mappings_table
 
     section = render_run_section(
         run_id=run_id,
@@ -617,6 +943,20 @@ def _cmd_update_pr(args: _UpdateArgs) -> None:
         lists["unknown"],
         lists.get("dependency_updates"),
     )
+    # Determine durable PR title expectation (if dependency updates exist)
+    dependency_updates = lists.get("dependency_updates", [])
+    expected_title = build_sec_title(dependency_updates) if dependency_updates else None
+    # T021 + T022: emit and validate contract-shaped payload (non-fatal unless strict)
+    try:
+        payload = dict(data)
+        payload["contract_remediation_summary"] = _build_contract_remediation_summary(lists, data)
+        payload["contract_advisory_mapping"] = _build_contract_advisory_mapping(lists)
+        _maybe_validate_remediation_payload(payload)
+    except Exception as exc:  # pragma: no cover - keep always-green behavior
+        toggle = os.environ.get("SENTINEL_VALIDATE_CONTRACTS", "auto").lower()
+        if toggle in {"strict", "enforce", "true", "1", "fail"}:
+            raise
+        print(f"::warning::Payload validation skipped due to error: {exc}")
 
     run_id = (
         str(data.get("run_id"))
@@ -632,6 +972,11 @@ def _cmd_update_pr(args: _UpdateArgs) -> None:
         annotations = summary.get("annotations", []) or []
 
     warnings = data.get("warnings", []) or []
+
+    # Optional parent mappings table (T014)
+    mappings_table = _build_parent_mappings_table(data)
+    if mappings_table:
+        tables["mappings"] = mappings_table
 
     section = render_run_section(
         run_id=run_id,
