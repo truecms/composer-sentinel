@@ -553,6 +553,44 @@ def build_pr_tables(
             f"reported {reported_value}; Drupal risk: {drupal_risk_value}; notes: {notes_value}"
         )
 
+    # Residuals summary (T019): include count and severity distribution for
+    # items that remain after remediation (policy skipped + unknown severity).
+    def _norm_severity(entry: Dict[str, Any]) -> str:
+        raw = str(entry.get("severity", "") or "").strip().lower()
+        if raw in {"critical", "high", "medium", "low", "unknown"}:
+            return raw
+        return "unknown"
+
+    residual_pool: List[Dict[str, Any]] = list(unknown) + list(skipped)
+    sev_order = ["critical", "high", "medium", "low", "unknown"]
+    residual_by_sev: Dict[str, int] = {k: 0 for k in sev_order}
+    for item in residual_pool:
+        residual_by_sev[_norm_severity(item)] += 1
+    residual_total = sum(residual_by_sev.values())
+    residual_summary = ""
+    if residual_total:
+        parts = [f"{k}: {residual_by_sev[k]}" for k in sev_order]
+        residual_summary = (
+            f"Residual advisories: {residual_total} (" + ", ".join(parts) + ")"
+        )
+
+    # Parent version changes table (T023): summarize targeted parent updates
+    parent_rows: List[List[str]] = []
+    for item in dependency_updates:
+        if not isinstance(item, dict):
+            continue
+        pkg = str(item.get("package", "") or "").strip()
+        to_version = str(item.get("to_version", "") or "").strip()
+        if not pkg or not to_version:
+            continue
+        from_version = (
+            str(item.get("from_version", "") or "").strip()
+            or str(item.get("current_version", "") or "").strip()
+        )
+        parent_rows.append([format_package(pkg), (from_version or "—"), to_version])
+    # Deterministic ordering by package then target version
+    parent_rows.sort(key=lambda r: (r[0], r[2]))
+
     tables: Dict[str, str] = {
         "resolved": _render_table(
             [
@@ -565,6 +603,11 @@ def build_pr_tables(
             ],
             resolved_rows,
         ),
+        # Parent version changes (only when dependency_updates present)
+        "parent_changes": _render_table(["Parent", "From", "To"], parent_rows),
+        # Provide a lightweight textual line that can be rendered near the top
+        # of the run section. Kept separate from tables to avoid large diffs.
+        "residuals_summary": residual_summary,
     }
 
     if skipped_lines:
@@ -606,10 +649,21 @@ def render_run_section(
 
     lines: List[str] = [f"## Sentinel Run {run_id} ({ts})", ""]
 
+    # T019: If available, include a concise residuals summary line at the top
+    # to make it obvious that auto-merge proceeded with known residuals.
+    summary_line = tables.get("residuals_summary", "")
+    if summary_line:
+        lines.append(summary_line)
+        lines.append("")
+
     resolved_table = tables.get("resolved", "")
     if resolved_table:
         lines.append(resolved_table)
         lines.append("")
+
+    parent_changes = tables.get("parent_changes", "")
+    if parent_changes:
+        lines.extend(["", "### Parent Version Changes", parent_changes, ""]) 
 
     skipped_section = tables.get("skipped", "")
     if skipped_section:
