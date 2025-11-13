@@ -828,6 +828,25 @@ if skipped_entries:
 if unknown_entries:
     warnings.append("Unknown severity advisories detected; escalation issue updated.")
 
+# T020: Always-green residual handling — emit actionable warning summarizing
+# residual advisories (policy exclusions + unknown) with severity distribution.
+def _norm_severity(value: Any) -> str:
+    if not isinstance(value, str):
+        return "unknown"
+    raw = value.strip().lower()
+    return raw if raw in {"critical", "high", "medium", "low", "unknown"} else "unknown"
+
+residual_pool = list(skipped_entries) + list(unknown_entries)
+if residual_pool:
+    sev_order = ["critical", "high", "medium", "low", "unknown"]
+    counts = {k: 0 for k in sev_order}
+    for item in residual_pool:
+        counts[_norm_severity(item.get("severity"))] += 1
+    total = sum(counts.values())
+    parts = ", ".join(f"{k}: {counts[k]}" for k in sev_order)
+    warnings.append(f"Residual advisories remaining: {total} ({parts})")
+    annotations.append("Residual advisories remain; see summary for details")
+
 open_prs = renovate_signals.get("open_prs", [])
 guard_info = None
 guard_script = src_dir / "renovate_guard.sh" if src_dir else None
