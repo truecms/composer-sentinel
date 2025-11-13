@@ -244,7 +244,7 @@ When `self_update.enabled: true`, Sentinel emits tasks for `src/self_update.py` 
 4. Maintain a moving major tag (`v1`) so consumers can pin without adopting breaking changes.
 
 ## Contributing
-- Follow the project’s constitution and task checklist in `specs/001-implement-composer-sentinel/tasks.md`.
+- Follow the project's constitution (`AGENTS.md`) and task checklist in `specs/001-implement-composer-sentinel/tasks.md`.
 - Keep schema, documentation, and behaviour changes in the same pull request.
 - Ensure `composer update` operations remain security-only and respect policy exclusions.
 
