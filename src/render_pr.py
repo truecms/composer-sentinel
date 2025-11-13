@@ -414,7 +414,42 @@ def build_pr_tables(
 ) -> Dict[str, str]:
     """Return Markdown tables for resolved, skipped, and unknown advisories."""
 
+    # Materialise inputs to allow local deterministic sorting regardless of
+    # upstream order. This reinforces Phase 8 determinism guarantees.
     dependency_updates = list(dependency_updates or [])
+    resolved_list = list(resolved or [])
+    skipped_list = list(skipped or [])
+    unknown_list = list(unknown or [])
+
+    def _norm(value: Any) -> str:
+        text = "" if value is None else str(value)
+        return text.strip().lower()
+
+    # Stable sort for resolved/skipped/unknown in case upstream did not.
+    resolved_list.sort(
+        key=lambda e: (
+            _norm(e.get("package")),
+            _norm(e.get("to_version")) or _norm(e.get("target_version")),
+            _norm(e.get("advisory_id")),
+            _norm(e.get("cve")),
+        )
+    )
+    skipped_list.sort(
+        key=lambda e: (
+            _norm(e.get("package")),
+            _norm(e.get("reason")),
+            _norm(e.get("advisory_id")),
+            _norm(e.get("cve")),
+        )
+    )
+    unknown_list.sort(
+        key=lambda e: (
+            _norm(e.get("package")),
+            _norm(e.get("advisory_id")),
+            _norm(e.get("severity")),
+            _norm(e.get("cve")),
+        )
+    )
 
     package_links: Dict[str, str] = {}
     for item in dependency_updates:
@@ -492,7 +527,7 @@ def build_pr_tables(
             return text
 
     resolved_rows = []
-    for entry in resolved:
+    for entry in resolved_list:
         package = entry.get("package", "") or ""
         from_version = entry.get("from_version", "") or ""
         to_version = entry.get("to_version", "") or ""
@@ -516,7 +551,7 @@ def build_pr_tables(
         )
 
     skipped_lines: List[str] = []
-    for entry in skipped:
+    for entry in skipped_list:
         package = entry.get("package", "") or ""
         advisory_value = format_advisory(entry)
         cve_value = format_cve(entry) or "n/a"
@@ -536,7 +571,7 @@ def build_pr_tables(
         )
 
     unknown_lines: List[str] = []
-    for entry in unknown:
+    for entry in unknown_list:
         package = entry.get("package", "") or ""
         advisory_value = format_advisory(entry)
         cve_value = format_cve(entry) or "n/a"
@@ -576,6 +611,13 @@ def build_pr_tables(
 
     # Parent version changes table (T023): summarize targeted parent updates
     parent_rows: List[List[str]] = []
+    # Sort dependency updates by package then target version for determinism
+    dependency_updates.sort(
+        key=lambda d: (
+            _norm(d.get("package")),
+            _norm(d.get("to_version")),
+        )
+    )
     for item in dependency_updates:
         if not isinstance(item, dict):
             continue
@@ -624,12 +666,14 @@ def build_pr_tables(
 
 
 def build_sec_title(dependency_updates: Iterable[Dict[str, Any]]) -> Optional[str]:
-    entries: List[str] = []
-    for item in dependency_updates:
-        package = item.get("package")
-        to_version = item.get("to_version")
-        if package and to_version:
-            entries.append(f"{package} -> {to_version}")
+    updates = [
+        (str(item.get("package")), str(item.get("to_version")))
+        for item in (list(dependency_updates) if dependency_updates else [])
+        if item.get("package") and item.get("to_version")
+    ]
+    # Deterministic ordering by package then version
+    updates.sort(key=lambda t: (t[0].lower(), t[1].lower()))
+    entries = [f"{pkg} -> {ver}" for pkg, ver in updates]
     if not entries:
         return None
     return "sec: " + ", ".join(entries)
@@ -679,8 +723,8 @@ def render_run_section(
     if mappings_section:
         lines.extend(["", "### Parent Mappings", mappings_section, ""]) 
 
-    annotations_list = [item for item in annotations if item]
-    warnings_list = [item for item in warnings if item]
+    annotations_list = sorted([item for item in annotations if item])
+    warnings_list = sorted([item for item in warnings if item])
 
     if annotations_list:
         lines.extend(["", "### Annotations"])
