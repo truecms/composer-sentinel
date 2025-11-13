@@ -366,6 +366,45 @@ def find_nearest_root_parent(
     return None
 
 
+def find_nearest_root_parents(
+    package: str,
+    revdep: Dict[str, Set[str]],
+    root_set: Set[str],
+) -> List[Tuple[str, int]]:
+    """Return all nearest root parents for a package with shared minimum distance.
+
+    Explores reverse dependencies breadth‑first and collects every root package
+    encountered at the first distance where a root is found. Results are sorted
+    by parent name for determinism.
+    """
+    start = (package or "").strip().lower()
+    if not start:
+        return []
+    if start in root_set:
+        return [(start, 0)]
+
+    visited: Set[str] = {start}
+    frontier: List[Tuple[str, int]] = [(start, 0)]
+    found: List[Tuple[str, int]] = []
+    min_dist: Optional[int] = None
+    while frontier:
+        node, dist = frontier.pop(0)
+        if min_dist is not None and dist > min_dist:
+            break
+        parents = revdep.get(node) or set()
+        for p in sorted(parents):
+            if p in visited:
+                continue
+            if p in root_set:
+                found.append((p, dist + 1))
+                min_dist = (dist + 1) if min_dist is None else min_dist
+            else:
+                frontier.append((p, dist + 1))
+            visited.add(p)
+    found.sort(key=lambda item: item[0])
+    return found
+
+
 def map_to_parent_targets(
     package: str,
     root_set: Set[str],
@@ -384,6 +423,11 @@ def map_to_parent_targets(
     p = (package or "").strip().lower()
     if not p:
         return []
+    # T013: Drupal meta-package heuristic. When the project uses
+    # drupal/core-recommended at the root and a vulnerability is reported
+    # for drupal/core, target both core-recommended and core in that order.
+    if p == "drupal/core" and "drupal/core-recommended" in root_set:
+        return ["drupal/core-recommended", "drupal/core"]
     if p in root_set:
         return [p]
     nearest = find_nearest_root_parent(p, revdep, root_set)
@@ -1526,6 +1570,7 @@ def perform_run() -> Outcome:
 
         target_set: Set[str] = set()
         mapping_log: List[str] = []
+        parent_mappings: List[Dict[str, Any]] = []
         for pkg in sorted(vulnerabilities.keys()):
             targets = map_to_parent_targets(pkg, root_union, revdep) if parent_mode == "auto" else [pkg]
             for t in targets:
@@ -1533,29 +1578,69 @@ def perform_run() -> Outcome:
                     target_set.add(t)
             if parent_mode == "auto":
                 mapping_log.append(f"{pkg} -> {', '.join(sorted(targets)) if targets else '(none)'}")
+                # T012: capture mapping rationale for downstream summary/contracts
+                nearest = find_nearest_root_parents(pkg, revdep, root_union)
+                # Special-case Drupal heuristic explanation
+                if pkg == "drupal/core" and "drupal/core-recommended" in root_union and targets:
+                    chosen = "drupal/core-recommended"
+                    alternatives = ["drupal/core"]
+                    explanation = "drupal meta-package heuristic: update core-recommended and core"
+                else:
+                    chosen = (sorted(targets)[0] if targets else "")
+                    alternatives = [p for p, d in nearest if p != chosen]
+                    distance = None
+                    for p, d in nearest:
+                        if p == chosen:
+                            distance = d
+                            break
+                    explanation = (
+                        f"nearest root parent at distance {distance}"
+                        if distance is not None
+                        else (
+                            "package is a root requirement" if chosen == pkg else "no root parent found; fallback to leaf"
+                        )
+                    )
+                parent_mappings.append(
+                    {
+                        "vulnerable": pkg,
+                        "chosen_parent": chosen,
+                        "alternatives": alternatives,
+                        "explanation": explanation,
+                    }
+                )
 
         if mapping_log:
             notice("Parent target mapping: " + "; ".join(mapping_log))
 
         packages = sorted(target_set)
+        update_attempted = False
+        warnings_list: List[str] = []
         if not packages:
-            notice("No explicit targets computed; skipping composer update (T008)")
+            # T011 safeguard: actionable warning, zero‑exit behavior
+            msg = (
+                "No explicit parent targets computed; skipping batch composer update. "
+                "Adjust root requirements or set SENTINEL_PARENT_REMEDIATION=off to fall back to leaf updates."
+            )
+            warning(msg)
+            warnings_list.append(msg)
         else:
             notice("Attempting composer update for " + ", ".join(packages))
+            update_cmd = [
+                "composer",
+                "update",
+                "--with-all-dependencies",
+                "--no-interaction",
+                "--no-progress",
+                "--no-scripts",
+                "--no-plugins",
+                *packages,
+            ]
             update_proc = run(
-                [
-                    "composer",
-                    "update",
-                    "--with-all-dependencies",
-                    "--no-interaction",
-                    "--no-progress",
-                    "--no-scripts",
-                    "--no-plugins",
-                    *packages,
-                ],
+                update_cmd,
                 cwd=workspace,
                 capture_output=True,
             )
+            update_attempted = True
             if update_proc.returncode != 0:
                 warning(
                     f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()[:240]}"
@@ -1606,7 +1691,7 @@ def perform_run() -> Outcome:
             if package in remaining
             and not any(item.get("package") == package for item in skipped)
         }
-        if unresolved_packages:
+        if unresolved_packages and locals().get("update_attempted", False):
             notice(
                 "Initial update left unresolved advisories: "
                 + ", ".join(sorted(unresolved_packages.keys()))
@@ -2058,6 +2143,10 @@ payload = {
         "allow_auto_merge": outcome.allow_auto_merge,
         "force": outcome.force_auto_merge,
     },
+    # T012: Parent mapping rationale for renderers/contracts
+    "parent_mappings": parent_mappings if 'parent_mappings' in locals() else [],
+    # Propagate any actionable warnings captured during remediation
+    "warnings": warnings_list if 'warnings_list' in locals() else [],
     "renovate_guard_mode": (
         os.environ.get("INPUT_RENOVATE_GUARD_MODE")
         or os.environ.get("INPUT_RENOVATE-GUARD-MODE")

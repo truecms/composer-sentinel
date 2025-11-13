@@ -106,10 +106,18 @@ production_workflow_sync = bool(payload.get("production_workflow_sync", False))
 composer_audit = payload.get("composer_audit", {})
 renovate_mode = payload.get("renovate_guard_mode", "off")
 renovate_signals = payload.get("renovate_signals", {})
+pre_warnings = payload.get("warnings", []) if isinstance(payload.get("warnings"), list) else []
+parent_mappings = payload.get("parent_mappings", []) if isinstance(payload.get("parent_mappings"), list) else []
+
 sync = payload.get("sync", {})
 policy_path_value = payload.get("policy_path")
 
 runtime_info: Dict[str, Any] = {}
+
+# Feature toggle (T001): Parent remediation mode
+parent_mode_raw = str(payload.get("parent_remediation_mode", "auto") or "auto").strip().lower()
+parent_remediation_mode = "off" if parent_mode_raw in {"off", "disabled", "0", "false", "no"} else "auto"
+runtime_info["parent_remediation_mode"] = parent_remediation_mode
 
 raw_actor = payload.get("git_actor")
 git_actor_payload: Dict[str, Any] = raw_actor if isinstance(raw_actor, dict) else {}
@@ -1123,6 +1131,14 @@ sync_status = sync.get("status", "clean")
 warnings = []
 ai_patch_result: Optional[Dict[str, Any]] = None
 
+for w in pre_warnings:
+    try:
+        text = str(w).strip()
+        if text:
+            warnings.append(text)
+    except Exception:
+        pass
+
 base_branch_label = durable_pr_base or production_branch
 
 if sync_status == "conflict":
@@ -1328,6 +1344,9 @@ response = {
     "pr_tables": pr_tables,
     "dependency_updates": dependency_updates,
 }
+
+if parent_mappings:
+    response["parent_mappings"] = parent_mappings
 
 if pr_section:
     response["pr_body_section"] = pr_section

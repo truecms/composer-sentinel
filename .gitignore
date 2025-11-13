@@ -1,3 +1,27 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Universal
+.DS_Store
+Thumbs.db
+*.tmp
+*.swp
+.vscode/
+.idea/
+vendor/
+
+# Python environments and build artifacts
+.venv/
+venv/
+dist/
+*.egg-info/
+
+# Smoke fixtures (ephemeral artifacts)
+smoke-nogit/
+
+# Optional local coverage/linters
+.coverage
+coverage.xml
+.mypy_cache/
+.ruff_cache/
