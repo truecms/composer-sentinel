@@ -2,6 +2,13 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [2.1.0] - 2025-11-13
+
+- Determinism (Phase 8): Enforced stable sorting for advisories, residuals, and parent candidates across selection and rendering to ensure repeatable output and titles.
+- Deterministic PR metadata: Stable ordering for durable PR titles built from parent updates; sorted annotations/warnings in run sections.
+- Reporting (Phase 9): Updated PR body template to include residuals summary and aligned section placeholders with renderer keys; retained Policy Exclusions and Manual Review sections.
+- Documentation: Marked Phase 7–9 tasks complete in feature spec; no behavioral changes to automerge gating (residual advisories remain non‑blocking).
+
 ## [2.0.2] - 2025-10-29
 
 - Updated release tagging workflow to support multiple branches (1.x and 2.x).
