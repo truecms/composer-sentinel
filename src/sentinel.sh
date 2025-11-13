@@ -1067,6 +1067,13 @@ for advisory in composer_audit.get("advisories", []):
         }
     )
 
+# Deterministic ordering for parent update title components
+dependency_updates.sort(
+    key=lambda d: (
+        (d.get("package") or "").lower(),
+        (d.get("to_version") or "").lower(),
+    )
+)
 title_entries = [
     f"{item['package']} -> {item['to_version']}"
     for item in dependency_updates
