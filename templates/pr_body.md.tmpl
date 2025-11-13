@@ -2,15 +2,17 @@
 <!-- Remediation table columns: Package | Advisory | CVE | Version | Severity | Reported. -->
 ## Composer Sentinel Security Summary
 
+{{ residuals_summary }}
+
 ### Remediation Details
-{{ resolved_table }}
+{{ resolved }}
 
 ### Parent Version Changes
-{{ parent_version_changes_table }}
+{{ parent_changes }}
 
-{{ skipped_table }}
+{{ skipped }}
 
-{{ unknown_table }}
+{{ unknown }}
 
 ### AI Investigation
 Sentinel records AI-assisted patch recovery details in the GitHub Actions summary. Use that section to grab the latest links when updating this durable PR.
@@ -20,7 +22,7 @@ Sentinel records AI-assisted patch recovery details in the GitHub Actions summar
 Sentinel also appends an evidence table for AI-suggested sources and file adjustments in each run section below. Leave this header in place so operators can quickly cross-reference the newest investigation data.
 
 ### Parent Mappings
-{{ parent_mappings_table }}
+{{ mappings }}
 
 ---
 _This PR body grows over time; historical run sections remain appended below._
