@@ -2,6 +2,13 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [1.0.23] - 2025-11-14
+
+- Parent remediation: Introduced parent target mapping for audited packages, reverse dependency graph helpers, and Drupal meta‑package heuristics so Sentinel upgrades the most effective root‑level dependencies while respecting existing policy gates.
+- Deterministic sorting: Enforced stable ordering for advisories, residuals, and parent candidates across selection and rendering to ensure repeatable output and titles on the 1.x line.
+- Residuals summary and templates: Added a residuals summary by severity to the PR body and aligned section placeholders with renderer keys while retaining Policy Exclusions and Manual Review sections.
+- Developer experience: Added local `make smoke` targets, `.actrc`, and related fixtures to simplify running Docker build and smoke tests locally without changing runtime behavior.
+
 ## [2.1.0] - 2025-11-13
 
 - Determinism (Phase 8): Enforced stable sorting for advisories, residuals, and parent candidates across selection and rendering to ensure repeatable output and titles.
