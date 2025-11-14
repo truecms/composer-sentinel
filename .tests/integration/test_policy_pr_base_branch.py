@@ -32,7 +32,7 @@ def test_sentinel_respects_policy_pr_base(tmp_path):
     _symlink_tool(python_path, bin_dir / "python3")
     _symlink_tool(bash_path, bin_dir / "bash")
 
-    env = {**os.environ, "PATH": str(bin_dir)}
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
     home_dir = tmp_path / "home"
     home_dir.mkdir()
     env["HOME"] = str(home_dir)

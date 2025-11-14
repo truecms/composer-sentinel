@@ -40,6 +40,17 @@ templates/
   perf/                       # Performance guardrails (large lockfile)
 ```
 
+## Smoke Demo (Local + CI)
+
+- Local quickstart:
+  - `make smoke` builds the Docker image, prepares a tiny Composer fixture that reliably triggers advisories, runs Sentinel end-to-end (T013/T014), and then runs the aggregator to demonstrate Renovate guard + PR summaries (T011/T012).
+  - Outputs JSON to `smoke-nogit/min-advisory/run-output.json`.
+
+- CI (non‑voting):
+  - Workflow: `.github/workflows/smoke.yml`.
+  - Triggers on PRs that touch the action or smoke fixtures and on manual dispatch.
+  - The “Run smoke” step uses `continue-on-error: true` so it never blocks merges; artifacts upload the JSON output for inspection.
+
 ## Prerequisites
 - GitHub repository with Composer-managed project and branch protection on your production branch (e.g. `main`).
 - GitHub Actions permissions to create/update PRs, issues, workflow files, and trigger downstream pipelines (`contents: write`, `pull_requests: write`, `issues: write`, `workflows: write`).
@@ -119,7 +130,7 @@ self_update:
 ```
 > ⚠️ Registry credentials (`SENTINEL_DOCKER_*`) stay in GitHub Actions secrets for both Source and Target repositories; never commit them or add them to policy files.
 
-Refer to `schemas/policy.schema.json` for the exhaustive list of fields. When `production.branch` differs from `pr.base`, include the provided template at `examples/workflows/composer-sentinel-sync.yml` (copy it into `.github/workflows/composer-sentinel-sync.yml` in your repository; the legacy `.github/workflows/sentinel-sync.yml` name remains supported) in your repository to fast-forward the durable branch from production on a schedule; the workflow exits early when both branches match. Sentinel fails fast with an explicit error when `production.workflow_sync: true` and the sync workflow is missing so that repositories do not drift from production. Set `merge_policy.force: true` when you need Sentinel’s auto-merge entrypoint to proceed even if `allow_auto_merge` is false (for example, on emergency remediation branches). The run fails fast (but exits zero) when validation errors are detected and prints actionable schema pointers.
+Refer to `schemas/policy.schema.json` for the exhaustive list of fields. When `production.branch` differs from `pr.base`, include the provided template at `examples/workflows/composer-sentinel-sync.yml` (copy it into `.github/workflows/composer-sentinel-sync.yml` in your repository; the legacy `.github/workflows/sentinel-sync.yml` name remains supported) in your repository to sync the durable branch from production on a schedule. By default the sync action performs a merge (fast‑forward when possible); set `merge-strategy: ff-only` if you require a strict fast‑forward. The workflow exits early when both branches match. Sentinel fails fast with an explicit error when `production.workflow_sync: true` and the sync workflow is missing so that repositories do not drift from production. Set `merge_policy.force: true` when you need Sentinel’s auto-merge entrypoint to proceed even if `allow_auto_merge` is false (for example, on emergency remediation branches). The run fails fast (but exits zero) when validation errors are detected and prints actionable schema pointers.
 
 ## Using Sentinel in Another Repository (Target Repository)
 1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).
@@ -244,7 +255,7 @@ When `self_update.enabled: true`, Sentinel emits tasks for `src/self_update.py` 
 4. Maintain a moving major tag (`v1`) so consumers can pin without adopting breaking changes.
 
 ## Contributing
-- Follow the project’s constitution and task checklist in `specs/001-implement-composer-sentinel/tasks.md`.
+- Follow the project's constitution (`AGENTS.md`) and task checklist in `specs/001-implement-composer-sentinel/tasks.md`.
 - Keep schema, documentation, and behaviour changes in the same pull request.
 - Ensure `composer update` operations remain security-only and respect policy exclusions.
 
