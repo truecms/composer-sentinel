@@ -66,6 +66,12 @@ if [[ ! -f "${REQUEST}" ]]; then
   exit 66
 fi
 
+# Enforce supported output format and mark variable as used
+if [[ "${OUTPUT_FORMAT}" != "json" ]]; then
+  echo "::error::Only --output json is supported (got '${OUTPUT_FORMAT}')" >&2
+  exit 64
+fi
+
 python3 - "${REQUEST}" <<'PY'
 import json
 import os
