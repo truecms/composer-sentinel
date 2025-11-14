@@ -66,6 +66,12 @@ if [[ ! -f "${REQUEST}" ]]; then
   exit 66
 fi
 
+# Enforce supported output format and mark variable as used
+if [[ "${OUTPUT_FORMAT}" != "json" ]]; then
+  echo "::error::Only --output json is supported (got '${OUTPUT_FORMAT}')" >&2
+  exit 64
+fi
+
 python3 - "${REQUEST}" <<'PY'
 import json
 import os
@@ -93,6 +99,9 @@ if not repo:
 workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
 production_branch = (payload.get("production_branch") or "main").strip()
 pr_base = (payload.get("pr_base") or production_branch).strip()
+merge_strategy = str(payload.get("merge_strategy") or "merge").strip().lower()
+if merge_strategy not in {"merge", "ff-only"}:
+    merge_strategy = "merge"
 
 git_actor: Dict[str, Any] = payload.get("git_actor") or {}
 token_secret = git_actor.get("token_secret") or "COMPOSER_SENTINEL_TOKEN"
@@ -118,6 +127,7 @@ def error(msg: str) -> None:
 
 if pr_base == production_branch:
     notice("pr.base equals production.branch; nothing to sync")
+    print(json.dumps({"status": "skipped", "reason": "same-branch", "base": pr_base, "from": production_branch}))
     sys.exit(0)
 
 if not (workspace / ".git").exists():
@@ -142,26 +152,117 @@ if not (remote_branch.stdout or "").strip():
     )
     sys.exit(0)
 
+"""
+Strategy selection
+ - ff-only: fast-forward only. If not possible, skip.
+ - merge:   fast-forward when possible, else create a merge commit.
+"""
+
 # Fetch both branches now that we know the base exists
 run(["git", "fetch", "--prune", "origin", pr_base, production_branch], check=True)
 
-# Determine if fast-forward is possible
-is_ancestor = subprocess.run(
-    ["git", "merge-base", "--is-ancestor", f"origin/{pr_base}", f"origin/{production_branch}"],
-    cwd=str(workspace),
+# Determine if fast-forward is possible (origin/pr_base is ancestor of origin/production)
+can_ff = (
+    subprocess.run(
+        [
+            "git",
+            "merge-base",
+            "--is-ancestor",
+            f"origin/{pr_base}",
+            f"origin/{production_branch}",
+        ],
+        cwd=str(workspace),
+    ).returncode
+    == 0
 )
 
-if is_ancestor.returncode != 0:
-    warning(
-        f"Cannot fast-forward '{pr_base}' from '{production_branch}' (not a descendant); skipping"
-    )
-    sys.exit(0)
-
-# Prepare local branch and attempt ff-only merge
+# Prepare local branch
 run(["git", "checkout", "-B", pr_base, f"origin/{pr_base}"], check=True)
-merge = run(["git", "merge", "--ff-only", f"origin/{production_branch}"])
-if merge.returncode != 0:
-    warning("Fast-forward merge failed; branch may have diverged. Skipping push.")
+
+before = run(["git", "rev-parse", "HEAD"], capture_output=True)
+before_sha = (before.stdout or "").strip()
+
+status = "skipped"
+reason: Optional[str] = None
+
+if merge_strategy == "ff-only":
+    if not can_ff:
+        warning(
+            f"Fast-forward not possible for '{pr_base}' from '{production_branch}'; skipping per ff-only strategy"
+        )
+        print(
+            json.dumps(
+                {
+                    "status": "skipped",
+                    "reason": "ff-not-possible",
+                    "base": pr_base,
+                    "from": production_branch,
+                }
+            )
+        )
+        sys.exit(0)
+    merge = run(["git", "merge", "--ff-only", f"origin/{production_branch}"])
+    if merge.returncode != 0:
+        warning("Fast-forward merge failed unexpectedly; skipping push.")
+        print(
+            json.dumps(
+                {
+                    "status": "skipped",
+                    "reason": "ff-merge-failed",
+                    "base": pr_base,
+                    "from": production_branch,
+                }
+            )
+        )
+        sys.exit(0)
+    status = "fast-forward"
+else:  # merge strategy
+    if can_ff:
+        merge = run(["git", "merge", "--ff-only", f"origin/{production_branch}"])
+        if merge.returncode != 0:
+            warning("Fast-forward failed unexpectedly; falling back to merge commit")
+            merge = run(["git", "merge", "--no-edit", f"origin/{production_branch}"])
+            if merge.returncode != 0:
+                warning("Merge commit failed; aborting and skipping push.")
+                run(["git", "merge", "--abort"], check=False)
+                print(
+                    json.dumps(
+                        {
+                            "status": "skipped",
+                            "reason": "merge-failed",
+                            "base": pr_base,
+                            "from": production_branch,
+                        }
+                    )
+                )
+                sys.exit(0)
+        status = "fast-forward"
+    else:
+        merge = run(["git", "merge", "--no-edit", f"origin/{production_branch}"])
+        if merge.returncode != 0:
+            warning(
+                "Merge conflicts encountered; aborting merge and skipping push. Manual resolution required."
+            )
+            run(["git", "merge", "--abort"], check=False)
+            print(
+                json.dumps(
+                    {
+                        "status": "skipped",
+                        "reason": "conflict",
+                        "base": pr_base,
+                        "from": production_branch,
+                    }
+                )
+            )
+            sys.exit(0)
+        status = "merged"
+
+# If nothing changed, skip push
+after = run(["git", "rev-parse", "HEAD"], capture_output=True)
+after_sha = (after.stdout or "").strip()
+if after_sha == before_sha:
+    notice("No changes after sync; skipping push")
+    print(json.dumps({"status": "skipped", "reason": "up-to-date", "base": pr_base, "from": production_branch}))
     sys.exit(0)
 
 # Configure identity if provided
@@ -189,7 +290,11 @@ run(
 )
 run(["git", "push", "origin", pr_base], check=True)
 
-notice(f"Fast-forwarded '{pr_base}' from '{production_branch}' and pushed to origin")
-print(json.dumps({"status": "updated", "base": pr_base, "from": production_branch}))
+if status == "fast-forward":
+    notice(f"Fast-forwarded '{pr_base}' from '{production_branch}' and pushed to origin")
+else:
+    notice(
+        f"Merged '{production_branch}' into '{pr_base}' (merge strategy) and pushed to origin"
+    )
+print(json.dumps({"status": status, "base": pr_base, "from": production_branch}))
 PY
-

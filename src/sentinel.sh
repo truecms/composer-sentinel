@@ -105,10 +105,18 @@ production_workflow_sync = bool(payload.get("production_workflow_sync", False))
 composer_audit = payload.get("composer_audit", {})
 renovate_mode = payload.get("renovate_guard_mode", "off")
 renovate_signals = payload.get("renovate_signals", {})
+pre_warnings = payload.get("warnings", []) if isinstance(payload.get("warnings"), list) else []
+parent_mappings = payload.get("parent_mappings", []) if isinstance(payload.get("parent_mappings"), list) else []
+
 sync = payload.get("sync", {})
 policy_path_value = payload.get("policy_path")
 
 runtime_info: Dict[str, Any] = {}
+
+# Feature toggle (T001): Parent remediation mode
+parent_mode_raw = str(payload.get("parent_remediation_mode", "auto") or "auto").strip().lower()
+parent_remediation_mode = "off" if parent_mode_raw in {"off", "disabled", "0", "false", "no"} else "auto"
+runtime_info["parent_remediation_mode"] = parent_remediation_mode
 
 raw_actor = payload.get("git_actor")
 git_actor_payload: Dict[str, Any] = raw_actor if isinstance(raw_actor, dict) else {}
@@ -723,6 +731,13 @@ for advisory in composer_audit.get("advisories", []):
         }
     )
 
+# Deterministic ordering for parent update title components
+dependency_updates.sort(
+    key=lambda d: (
+        (d.get("package") or "").lower(),
+        (d.get("to_version") or "").lower(),
+    )
+)
 title_entries = [
     f"{item['package']} -> {item['to_version']}"
     for item in dependency_updates
@@ -785,6 +800,13 @@ except ModuleNotFoundError:
 
 sync_status = sync.get("status", "clean")
 warnings = []
+for w in pre_warnings:
+    try:
+        text = str(w).strip()
+        if text:
+            warnings.append(text)
+    except Exception:
+        pass
 
 base_branch_label = durable_pr_base or production_branch
 
@@ -812,6 +834,25 @@ if skipped_entries:
 
 if unknown_entries:
     warnings.append("Unknown severity advisories detected; escalation issue updated.")
+
+# T020: Always-green residual handling — emit actionable warning summarizing
+# residual advisories (policy exclusions + unknown) with severity distribution.
+def _norm_severity(value: Any) -> str:
+    if not isinstance(value, str):
+        return "unknown"
+    raw = value.strip().lower()
+    return raw if raw in {"critical", "high", "medium", "low", "unknown"} else "unknown"
+
+residual_pool = list(skipped_entries) + list(unknown_entries)
+if residual_pool:
+    sev_order = ["critical", "high", "medium", "low", "unknown"]
+    counts = {k: 0 for k in sev_order}
+    for item in residual_pool:
+        counts[_norm_severity(item.get("severity"))] += 1
+    total = sum(counts.values())
+    parts = ", ".join(f"{k}: {counts[k]}" for k in sev_order)
+    warnings.append(f"Residual advisories remaining: {total} ({parts})")
+    annotations.append("Residual advisories remain; see summary for details")
 
 open_prs = renovate_signals.get("open_prs", [])
 guard_info = None
@@ -979,6 +1020,9 @@ response = {
     "pr_tables": pr_tables,
     "dependency_updates": dependency_updates,
 }
+
+if parent_mappings:
+    response["parent_mappings"] = parent_mappings
 
 if pr_section:
     response["pr_body_section"] = pr_section
