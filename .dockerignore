@@ -1,0 +1,30 @@
+# Git
+.git/
+.github/
+.gitignore
+
+# Python cache/build
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+dist/
+*.egg-info/
+
+# Logs and env
+*.log*
+.env*
+
+# Node (occasionally present in repos)
+node_modules/
+
+# Coverage & tests (not needed in runtime image)
+coverage/
+.coverage*
+.tests/
+
+# Editor/OS
+.DS_Store
+.idea/
+.vscode/

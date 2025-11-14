@@ -1,13 +1,19 @@
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 FIXTURE = Path(__file__).parent / "fixtures" / "vulnerable-run.json"
 ENTRYPOINT = Path(__file__).resolve().parents[2] / "entrypoint.sh"
 
 
 def test_runtime_php_version_respected(tmp_path):
+    if shutil.which("php") is None:
+        pytest.skip("Skipping runtime PHP version test: php binary not available in environment")
+
     policy_path = tmp_path / "policy.yml"
     policy_path.write_text(
         """

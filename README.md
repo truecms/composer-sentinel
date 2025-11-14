@@ -40,6 +40,17 @@ templates/
   perf/                       # Performance guardrails (large lockfile)
 ```
 
+## Smoke Demo (Local + CI)
+
+- Local quickstart:
+  - `make smoke` builds the Docker image, prepares a tiny Composer fixture that reliably triggers advisories, runs Sentinel end-to-end (T013/T014), and then runs the aggregator to demonstrate Renovate guard + PR summaries (T011/T012).
+  - Outputs JSON to `smoke-nogit/min-advisory/run-output.json`.
+
+- CI (non‑voting):
+  - Workflow: `.github/workflows/smoke.yml`.
+  - Triggers on PRs that touch the action or smoke fixtures and on manual dispatch.
+  - The “Run smoke” step uses `continue-on-error: true` so it never blocks merges; artifacts upload the JSON output for inspection.
+
 ## Prerequisites
 - GitHub repository with Composer-managed project and branch protection on your production branch (e.g. `main`).
 - GitHub Actions permissions to create/update PRs, issues, workflow files, and trigger downstream pipelines (`contents: write`, `pull_requests: write`, `issues: write`, `workflows: write`).
@@ -244,7 +255,7 @@ When `self_update.enabled: true`, Sentinel emits tasks for `src/self_update.py` 
 4. Maintain a moving major tag (`v1`) so consumers can pin without adopting breaking changes.
 
 ## Contributing
-- Follow the project’s constitution and task checklist in `specs/001-implement-composer-sentinel/tasks.md`.
+- Follow the project's constitution (`AGENTS.md`) and task checklist in `specs/001-implement-composer-sentinel/tasks.md`.
 - Keep schema, documentation, and behaviour changes in the same pull request.
 - Ensure `composer update` operations remain security-only and respect policy exclusions.
 
