@@ -1,0 +1,37 @@
+name: Smoke
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - 'Makefile'
+      - 'src/**'
+      - 'entrypoint.sh'
+      - 'smoke-nogit/**'
+
+jobs:
+  smoke:
+    name: Smoke (non-voting)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Docker version
+        run: docker version
+
+      - name: Run smoke
+        run: make smoke
+        continue-on-error: true
+
+      - name: Upload smoke output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-output
+          path: |
+            smoke-nogit/min-advisory/run-output.json
+            smoke-nogit/min-advisory/agg-output.json
+          if-no-files-found: warn

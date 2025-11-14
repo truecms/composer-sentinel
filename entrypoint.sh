@@ -153,7 +153,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Set
 
 ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
@@ -232,6 +232,260 @@ def load_lock_versions(lock_path: Path) -> Dict[str, str]:
     except json.JSONDecodeError as exc:
         warning(f"Failed to parse composer.lock: {exc}")
     return versions
+
+
+# --- Foundational helpers: root requires + reverse deps (T004–T006) ---
+def load_root_requires(composer_json_path: Path) -> Tuple[Set[str], Set[str]]:
+    """Return (require, require-dev) root package name sets.
+
+    - Reads composer.json if present and parses the `require` and `require-dev` maps.
+    - Returns empty sets if file is missing or invalid.
+    - Only includes dependency names that look like Composer packages (contain '/'),
+      ignoring platform packages like `php`, `ext-*`, and `lib-*`.
+    """
+    req: Set[str] = set()
+    req_dev: Set[str] = set()
+    if not composer_json_path.exists():
+        warning("composer.json not found; root require sets unavailable (T004)")
+        return req, req_dev
+    try:
+        data = json.loads(composer_json_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        warning(f"Failed to parse composer.json (T004): {exc}")
+        return req, req_dev
+
+    def collect(section: str) -> Set[str]:
+        out: Set[str] = set()
+        raw = data.get(section)
+        if isinstance(raw, dict):
+            for name in raw.keys():
+                if not isinstance(name, str):
+                    continue
+                lname = name.strip().lower()
+                if not lname:
+                    continue
+                # Exclude platform packages
+                if lname == "php" or lname.startswith("ext-") or lname.startswith("lib-"):
+                    continue
+                # Heuristic: Composer packages contain a slash
+                if "/" in lname:
+                    out.add(lname)
+        return out
+
+    req = collect("require")
+    req_dev = collect("require-dev")
+    return req, req_dev
+
+
+def build_revdep_graph(composer_lock_path: Path) -> Dict[str, Set[str]]:
+    """Build a reverse dependency graph from composer.lock (T005).
+
+    Returns a mapping: child_package -> {parent_packages} for packages listed in
+    composer.lock `packages` and `packages-dev`. Platform requirements are ignored.
+    """
+    graph: Dict[str, Set[str]] = {}
+    if not composer_lock_path.exists():
+        warning("composer.lock not found; reverse dependency graph unavailable (T005)")
+        return graph
+    try:
+        lock = json.loads(composer_lock_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        warning(f"Failed to parse composer.lock (T005): {exc}")
+        return graph
+
+    all_sections = []
+    for sec in ("packages", "packages-dev"):
+        items = lock.get(sec)
+        if isinstance(items, list):
+            all_sections.extend([p for p in items if isinstance(p, dict)])
+
+    # Known package names present in lock; used to filter platform requirements
+    present: Set[str] = set()
+    for pkg in all_sections:
+        name = pkg.get("name")
+        if isinstance(name, str) and name.strip():
+            present.add(name.strip().lower())
+
+    def add_edge(child: str, parent: str) -> None:
+        if child not in graph:
+            graph[child] = set()
+        graph[child].add(parent)
+
+    for pkg in all_sections:
+        parent_name_raw = pkg.get("name")
+        if not isinstance(parent_name_raw, str) or not parent_name_raw.strip():
+            continue
+        parent = parent_name_raw.strip().lower()
+
+        for req_field in ("require", "require-dev"):
+            reqs = pkg.get(req_field)
+            if not isinstance(reqs, dict):
+                continue
+            for dep_name_raw in reqs.keys():
+                if not isinstance(dep_name_raw, str):
+                    continue
+                dep = dep_name_raw.strip().lower()
+                if not dep or dep == "php" or dep.startswith("ext-") or dep.startswith("lib-"):
+                    continue
+                # Only add edges to packages actually present in lock
+                if dep in present:
+                    add_edge(dep, parent)
+
+    return graph
+
+
+def find_nearest_root_parent(
+    package: str,
+    revdep: Dict[str, Set[str]],
+    root_set: Set[str],
+) -> Optional[Tuple[str, int]]:
+    """Find the nearest root parent for `package` (T006).
+
+    Performs BFS over the reverse dependency graph until a parent in `root_set`
+    is found. Returns (root_parent_name, distance). If none found, returns None.
+    Names are compared case-insensitively using lower-case keys.
+    """
+    start = (package or "").strip().lower()
+    if not start:
+        return None
+    if start in root_set:
+        return (start, 0)
+
+    visited: Set[str] = {start}
+    frontier: List[Tuple[str, int]] = [(start, 0)]
+    while frontier:
+        node, dist = frontier.pop(0)
+        parents = revdep.get(node) or set()
+        for p in sorted(parents):  # sorted for determinism
+            if p in visited:
+                continue
+            if p in root_set:
+                return (p, dist + 1)
+            visited.add(p)
+            frontier.append((p, dist + 1))
+    return None
+
+
+def find_nearest_root_parents(
+    package: str,
+    revdep: Dict[str, Set[str]],
+    root_set: Set[str],
+) -> List[Tuple[str, int]]:
+    """Return all nearest root parents for a package with shared minimum distance.
+
+    Explores reverse dependencies breadth‑first and collects every root package
+    encountered at the first distance where a root is found. Results are sorted
+    by parent name for determinism.
+    """
+    start = (package or "").strip().lower()
+    if not start:
+        return []
+    if start in root_set:
+        return [(start, 0)]
+
+    visited: Set[str] = {start}
+    frontier: List[Tuple[str, int]] = [(start, 0)]
+    found: List[Tuple[str, int]] = []
+    min_dist: Optional[int] = None
+    while frontier:
+        node, dist = frontier.pop(0)
+        if min_dist is not None and dist > min_dist:
+            break
+        parents = revdep.get(node) or set()
+        for p in sorted(parents):
+            if p in visited:
+                continue
+            if p in root_set:
+                found.append((p, dist + 1))
+                min_dist = (dist + 1) if min_dist is None else min_dist
+            else:
+                frontier.append((p, dist + 1))
+            visited.add(p)
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def map_to_parent_targets(
+    package: str,
+    root_set: Set[str],
+    revdep: Dict[str, Set[str]],
+) -> List[str]:
+    """Map a vulnerable package to one or more parent update targets (T007).
+
+    Current heuristic (minimal, deterministic):
+    - If the package itself is a root requirement, target the package.
+    - Else, pick the nearest root parent via BFS (see T006). If found, target it.
+    - Else, fall back to the package itself to avoid global updates while still
+      attempting remediation. This keeps the run always-green and explicit.
+
+    Future work (T013) will enrich this with Drupal meta/bundle logic.
+    """
+    p = (package or "").strip().lower()
+    if not p:
+        return []
+    # T013: Drupal meta-package heuristic. When the project uses
+    # drupal/core-recommended at the root and a vulnerability is reported
+    # for drupal/core, target both core-recommended and core in that order.
+    if p == "drupal/core" and "drupal/core-recommended" in root_set:
+        return ["drupal/core-recommended", "drupal/core"]
+    if p in root_set:
+        return [p]
+    nearest = find_nearest_root_parent(p, revdep, root_set)
+    if nearest and nearest[0]:
+        return [nearest[0]]
+    # Fallback: update the vulnerable package explicitly
+    return [p]
+
+    # --- Deterministic sorting helpers (T002) ---
+def _norm(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return text.strip().lower()
+
+def sort_resolved_entries(entries: List[Dict[str, Any]]) -> None:
+    entries.sort(
+        key=lambda e: (
+            _norm(e.get("package")),
+            _norm(e.get("target_version")),
+            _norm(e.get("advisory_id")),
+            _norm(e.get("cve")),
+        )
+    )
+
+def sort_skipped_entries(entries: List[Dict[str, Any]]) -> None:
+    entries.sort(
+        key=lambda e: (
+            _norm(e.get("package")),
+            _norm(e.get("reason")),
+            _norm(e.get("advisory_id")),
+            _norm(e.get("cve")),
+        )
+    )
+
+def sort_unknown_entries(entries: List[Dict[str, Any]]) -> None:
+    entries.sort(
+        key=lambda e: (
+            _norm(e.get("package")),
+            _norm(e.get("advisory_id")),
+            _norm(e.get("severity")),
+            _norm(e.get("cve")),
+        )
+    )
+
+def sort_parent_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Sort parent candidates deterministically.
+    Primary key: numeric distance asc (missing treated as large),
+    tie-breakers: name asc, type asc. Returns a new list.
+    """
+    def dist(c: Dict[str, Any]) -> int:
+        try:
+            return int(c.get("distance", 1_000_000))
+        except Exception:
+            return 1_000_000
+
+    return sorted(
+        candidates,
+        key=lambda c: (dist(c), _norm(c.get("name")), _norm(c.get("type"))),
+    )
 
 
 
@@ -1305,10 +1559,73 @@ def perform_run() -> Outcome:
     initial_vulnerabilities = dict(vulnerabilities)
 
     if vulnerabilities and composer_path:
-        packages = sorted(vulnerabilities.keys())
-        notice("Attempting composer update for " + ", ".join(packages))
-        update_proc = run(
-            [
+        # T007/T008: compute explicit update targets based on parent mapping
+        # Load root sets and reverse dependency graph
+        roots_req, roots_dev = load_root_requires(composer_json)
+        root_union: Set[str] = set(roots_req) | set(roots_dev)
+        revdep = build_revdep_graph(composer_lock)
+
+        parent_mode_raw = (os.environ.get("SENTINEL_PARENT_REMEDIATION") or "auto").strip().lower()
+        parent_mode = "off" if parent_mode_raw in {"off", "disabled", "0", "false", "no"} else "auto"
+
+        target_set: Set[str] = set()
+        mapping_log: List[str] = []
+        parent_mappings: List[Dict[str, Any]] = []
+        for pkg in sorted(vulnerabilities.keys()):
+            targets = map_to_parent_targets(pkg, root_union, revdep) if parent_mode == "auto" else [pkg]
+            for t in targets:
+                if t:
+                    target_set.add(t)
+            if parent_mode == "auto":
+                mapping_log.append(f"{pkg} -> {', '.join(sorted(targets)) if targets else '(none)'}")
+                # T012: capture mapping rationale for downstream summary/contracts
+                nearest = find_nearest_root_parents(pkg, revdep, root_union)
+                # Special-case Drupal heuristic explanation
+                if pkg == "drupal/core" and "drupal/core-recommended" in root_union and targets:
+                    chosen = "drupal/core-recommended"
+                    alternatives = ["drupal/core"]
+                    explanation = "drupal meta-package heuristic: update core-recommended and core"
+                else:
+                    chosen = (sorted(targets)[0] if targets else "")
+                    alternatives = [p for p, d in nearest if p != chosen]
+                    distance = None
+                    for p, d in nearest:
+                        if p == chosen:
+                            distance = d
+                            break
+                    explanation = (
+                        f"nearest root parent at distance {distance}"
+                        if distance is not None
+                        else (
+                            "package is a root requirement" if chosen == pkg else "no root parent found; fallback to leaf"
+                        )
+                    )
+                parent_mappings.append(
+                    {
+                        "vulnerable": pkg,
+                        "chosen_parent": chosen,
+                        "alternatives": alternatives,
+                        "explanation": explanation,
+                    }
+                )
+
+        if mapping_log:
+            notice("Parent target mapping: " + "; ".join(mapping_log))
+
+        packages = sorted(target_set)
+        update_attempted = False
+        warnings_list: List[str] = []
+        if not packages:
+            # T011 safeguard: actionable warning, zero‑exit behavior
+            msg = (
+                "No explicit parent targets computed; skipping batch composer update. "
+                "Adjust root requirements or set SENTINEL_PARENT_REMEDIATION=off to fall back to leaf updates."
+            )
+            warning(msg)
+            warnings_list.append(msg)
+        else:
+            notice("Attempting composer update for " + ", ".join(packages))
+            update_cmd = [
                 "composer",
                 "update",
                 "--with-all-dependencies",
@@ -1317,35 +1634,38 @@ def perform_run() -> Outcome:
                 "--no-scripts",
                 "--no-plugins",
                 *packages,
-            ],
-            cwd=workspace,
-            capture_output=True,
-        )
-        if update_proc.returncode != 0:
-            warning(
-                f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()[:240]}"
+            ]
+            update_proc = run(
+                update_cmd,
+                cwd=workspace,
+                capture_output=True,
             )
-            for package, entry in vulnerabilities.items():
-                skipped.append(
-                    {
-                        "package": package,
-                        "advisory_id": entry["advisory_id"],
-                        "cve": entry.get("cve") or "",
-                        "advisory_url": entry.get("advisory_url") or "",
-                        "reported_at": entry.get("reported_at") or "",
-                        "severity": entry.get("severity", "unknown"),
-                        "drupal_risk": entry.get("drupal_risk") or "",
-                        "reason": "update-failed",
-                        "justification": update_proc.stderr.strip()[:240],
-                    }
+            update_attempted = True
+            if update_proc.returncode != 0:
+                warning(
+                    f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()[:240]}"
                 )
-        else:
-            if update_proc.stdout:
-                notice(
-                    "composer update output: "
-                    + update_proc.stdout.strip().splitlines()[0][:240]
-                )
-            notice("composer update completed successfully")
+                for package, entry in vulnerabilities.items():
+                    skipped.append(
+                        {
+                            "package": package,
+                            "advisory_id": entry["advisory_id"],
+                            "cve": entry.get("cve") or "",
+                            "advisory_url": entry.get("advisory_url") or "",
+                            "reported_at": entry.get("reported_at") or "",
+                            "severity": entry.get("severity", "unknown"),
+                            "drupal_risk": entry.get("drupal_risk") or "",
+                            "reason": "update-failed",
+                            "justification": update_proc.stderr.strip()[:240],
+                        }
+                    )
+            else:
+                if update_proc.stdout:
+                    notice(
+                        "composer update output: "
+                        + update_proc.stdout.strip().splitlines()[0][:240]
+                    )
+                notice("composer update completed successfully")
     elif not vulnerabilities:
         notice("Skipping composer update because no advisories were detected")
 
@@ -1371,7 +1691,7 @@ def perform_run() -> Outcome:
             if package in remaining
             and not any(item.get("package") == package for item in skipped)
         }
-        if unresolved_packages:
+        if unresolved_packages and locals().get("update_attempted", False):
             notice(
                 "Initial update left unresolved advisories: "
                 + ", ".join(sorted(unresolved_packages.keys()))
@@ -1417,6 +1737,8 @@ def perform_run() -> Outcome:
                 }
             )
 
+    # Ensure deterministic ordering before reporting
+    sort_resolved_entries(resolved)
     if resolved:
         notice(
             "Resolved advisories: "
@@ -1427,6 +1749,7 @@ def perform_run() -> Outcome:
     else:
         notice("No advisories resolved in this run")
 
+    sort_skipped_entries(skipped)
     if skipped:
         warning(
             "Skipped advisories: "
@@ -1450,6 +1773,8 @@ def perform_run() -> Outcome:
                 "notes": entry.get("title") or "Needs review",
             }
         )
+
+    sort_unknown_entries(unknown)
 
     pr_number = None
     pr_url = None
@@ -1776,6 +2101,14 @@ else:
 policy_path = (workspace / policy_input).resolve()
 policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest() if policy_path.exists() else ""
 
+# Determine parent remediation toggle mode (T001)
+parent_mode_raw = (os.environ.get("SENTINEL_PARENT_REMEDIATION") or "auto").strip().lower()
+if parent_mode_raw in {"off", "disabled", "0", "false", "no"}:
+    parent_mode = "off"
+else:
+    # Treat any other value (including empty/on/true/auto) as auto-enabled
+    parent_mode = "auto"
+
 payload = {
     "repo": os.environ.get("GITHUB_REPOSITORY", "unknown/repo"),
     "run_id": os.environ.get("GITHUB_RUN_ID", "0"),
@@ -1810,12 +2143,18 @@ payload = {
         "allow_auto_merge": outcome.allow_auto_merge,
         "force": outcome.force_auto_merge,
     },
+    # T012: Parent mapping rationale for renderers/contracts
+    "parent_mappings": parent_mappings if 'parent_mappings' in locals() else [],
+    # Propagate any actionable warnings captured during remediation
+    "warnings": warnings_list if 'warnings_list' in locals() else [],
     "renovate_guard_mode": (
         os.environ.get("INPUT_RENOVATE_GUARD_MODE")
         or os.environ.get("INPUT_RENOVATE-GUARD-MODE")
         or "off"
     ),
-    "renovate_signals": {},
+      "renovate_signals": {},
+      # Feature toggle: parent remediation mode ('auto' by default, 'off' to disable)
+      "parent_remediation_mode": parent_mode,
     "durable_pr": {
         "branch": outcome.branch,
         "base": outcome.pr_base,
