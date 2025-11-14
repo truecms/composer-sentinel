@@ -4,10 +4,11 @@ This document tracks notable changes to Composer Sentinel. Add new entries to th
 
 ## [2.1.0] - 2025-11-13
 
+- Parent remediation (Phases 4–7, 10–14): Introduced parent target mapping for audited packages, reverse dependency graph helpers, and Drupal meta‑package heuristics so Sentinel upgrades the most effective root‑level dependencies while respecting existing policy gates.
 - Determinism (Phase 8): Enforced stable sorting for advisories, residuals, and parent candidates across selection and rendering to ensure repeatable output and titles.
-- Deterministic PR metadata: Stable ordering for durable PR titles built from parent updates; sorted annotations/warnings in run sections.
+- Deterministic PR metadata: Stable ordering for durable PR titles built from parent updates; sorted annotations/warnings in run sections and explicit parent version change details in run output.
 - Reporting (Phase 9): Updated PR body template to include residuals summary and aligned section placeholders with renderer keys; retained Policy Exclusions and Manual Review sections.
-- Documentation: Marked Phase 7–9 tasks complete in feature spec; no behavioral changes to automerge gating (residual advisories remain non‑blocking).
+- Documentation: Marked Phase 4–9 tasks complete in feature spec; no behavioral changes to automerge gating (residual advisories remain non‑blocking).
 
 ## [2.0.2] - 2025-10-29
 
