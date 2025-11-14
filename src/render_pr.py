@@ -596,7 +596,7 @@ def build_pr_tables(
             return raw
         return "unknown"
 
-    residual_pool: List[Dict[str, Any]] = list(unknown) + list(skipped)
+    residual_pool: List[Dict[str, Any]] = list(unknown_list) + list(skipped_list)
     sev_order = ["critical", "high", "medium", "low", "unknown"]
     residual_by_sev: Dict[str, int] = {k: 0 for k in sev_order}
     for item in residual_pool:
