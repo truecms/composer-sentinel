@@ -2,6 +2,10 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [2.1.2] - 2025-12-12
+### Fixed
+- Corrected auto-merge logic to strictly respect `branch_prefix` configuration, preventing unrelated PRs from being merged.
+
 ## [1.0.23] - 2025-11-14
 
 - Parent remediation: Introduced parent target mapping for audited packages, reverse dependency graph helpers, and Drupal meta‑package heuristics so Sentinel upgrades the most effective root‑level dependencies while respecting existing policy gates.
