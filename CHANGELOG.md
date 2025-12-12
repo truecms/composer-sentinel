@@ -2,12 +2,33 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
-## [1.0.23] - 2025-11-14
+## [1.0.26] - 2025-12-12
+### Fixed
+- Corrected auto-merge logic to strictly respect `branch_prefix` configuration, preventing unrelated PRs from being merged.
+
+## [1.0.25] - 2025-12-12
+### Fixed
+- Corrected auto-merge logic to strictly respect `branch_prefix` configuration.
+
+## [1.0.24] - 2025-11-14
+### Changed
+- Refined regex patterns in `composer-sentinel-settings.yml` to better match package names.
 
 - Parent remediation: Introduced parent target mapping for audited packages, reverse dependency graph helpers, and Drupal meta‑package heuristics so Sentinel upgrades the most effective root‑level dependencies while respecting existing policy gates.
 - Deterministic sorting: Enforced stable ordering for advisories, residuals, and parent candidates across selection and rendering to ensure repeatable output and titles on the 1.x line.
 - Residuals summary and templates: Added a residuals summary by severity to the PR body and aligned section placeholders with renderer keys while retaining Policy Exclusions and Manual Review sections.
 - Developer experience: Added local `make smoke` targets, `.actrc`, and related fixtures to simplify running Docker build and smoke tests locally without changing runtime behavior.
+
+## [2.1.2] - 2025-12-12
+### Fixed
+- Corrected auto-merge logic to strictly respect `branch_prefix` configuration, preventing unrelated PRs from being merged.
+
+## [2.1.1] - 2025-11-14
+
+- Determinism (Phase 8): Enforced stable sorting for advisories, residuals, and parent candidates across selection and rendering to ensure repeatable output and titles.
+- Deterministic PR metadata: Stable ordering for durable PR titles built from parent updates; sorted annotations/warnings in run sections.
+- Reporting (Phase 9): Updated PR body template to include residuals summary and aligned section placeholders with renderer keys; retained Policy Exclusions and Manual Review sections.
+- Documentation: Marked Phase 7–9 tasks complete in feature spec; no behavioral changes to automerge gating (residual advisories remain non‑blocking).
 
 ## [2.1.0] - 2025-11-13
 
