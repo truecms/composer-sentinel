@@ -2,7 +2,14 @@ name: Composer Sentinel
 
 on:
   schedule:
+    - cron: "0 16 * * WED"  # 02:00 AEST Thursday
+    - cron: "0 17 * * WED"  # 03:00 AEST Thursday
+    - cron: "0 18 * * WED"  # 04:00 AEST Thursday
+    - cron: "0 19 * * WED"  # 05:00 AEST Thursday
+    - cron: "0 20 * * WED"  # 06:00 AEST Thursday
+    - cron: "0 19 * * SUN"  # 05:00 AEST Monday
     - cron: "0 19 * * MON"  # 05:00 AEST Tuesday
+    - cron: "0 19 * * TUE"  # 05:00 AEST Wednesday
   workflow_dispatch:
 
 permissions:
