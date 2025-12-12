@@ -521,6 +521,8 @@ def discover_pull_request(
             if isinstance(head_ref, str) and head_ref.startswith(branch_prefix):
                 log("notice", f"Selected PR #{pull.get('number')} matching prefix '{branch_prefix}'")
                 return pull
+        log("notice", f"No open PR found matching prefix '{branch_prefix}'; skipping auto-selection")
+        return None
     return pulls[0] if pulls else None
 
 
