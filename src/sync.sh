@@ -75,10 +75,20 @@ fi
 python3 - "${REQUEST}" <<'PY'
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+ALLOWED_TOKEN_ENV_PATTERN = re.compile(
+    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
+)
+
+
+def _is_allowed_token_env(name: str) -> bool:
+    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
+
 
 if len(sys.argv) < 2:
     print("::error::Missing request path for sync", file=sys.stderr)
@@ -95,6 +105,10 @@ repo = payload.get("repo") or os.environ.get("GITHUB_REPOSITORY", "")
 if not repo:
     print("::error::GITHUB_REPOSITORY is required", file=sys.stderr)
     sys.exit(64)
+_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+if not _REPO_RE.match(repo):
+    print(f"::error::Invalid repository format: {repo!r}", file=sys.stderr)
+    sys.exit(64)
 
 workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
 production_branch = (payload.get("production_branch") or "main").strip()
@@ -105,6 +119,12 @@ if merge_strategy not in {"merge", "ff-only"}:
 
 git_actor: Dict[str, Any] = payload.get("git_actor") or {}
 token_secret = git_actor.get("token_secret") or "COMPOSER_SENTINEL_TOKEN"
+if not _is_allowed_token_env(token_secret):
+    print(
+        f"::warning::token_secret '{token_secret}' is not in the allowed pattern; falling back to defaults",
+        file=sys.stderr,
+    )
+    token_secret = "COMPOSER_SENTINEL_TOKEN"
 token_value = os.environ.get(token_secret) or os.environ.get("GITHUB_TOKEN")
 
 def run(cmd, *, check=False, capture_output=False):
@@ -279,18 +299,20 @@ if not token_value:
     )
     sys.exit(68)
 
-# Push updated base branch
+# Push updated base branch — pass token via http.extraheader to avoid URL leakage
+import base64 as _b64
+_auth_value = _b64.b64encode(f"x-access-token:{token_value}".encode()).decode()
+_auth_header = f"AUTHORIZATION: basic {_auth_value}"
 run(
     [
         "git",
-        "remote",
-        "set-url",
+        "-c", f"http.https://github.com/.extraheader={_auth_header}",
+        "push",
         "origin",
-        f"https://x-access-token:{token_value}@github.com/{repo}.git",
+        pr_base,
     ],
     check=True,
 )
-run(["git", "push", "origin", pr_base], check=True)
 
 if status == "fast-forward":
     notice(f"Fast-forwarded '{pr_base}' from '{production_branch}' and pushed to origin")
