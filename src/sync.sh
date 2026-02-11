@@ -73,10 +73,12 @@ if [[ "${OUTPUT_FORMAT}" != "json" ]]; then
 fi
 
 python3 - "${REQUEST}" <<'PY'
+import base64
 import json
 import os
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -103,8 +105,20 @@ merge_strategy = str(payload.get("merge_strategy") or "merge").strip().lower()
 if merge_strategy not in {"merge", "ff-only"}:
     merge_strategy = "merge"
 
+def allowed_token_secret_names() -> set[str]:
+    allowed = {"GITHUB_TOKEN", "COMPOSER_SENTINEL_TOKEN"}
+    raw = os.environ.get("SENTINEL_ALLOWED_TOKEN_SECRETS", "")
+    for item in raw.split(","):
+        candidate = item.strip()
+        if candidate:
+            allowed.add(candidate)
+    return allowed
+
+
 git_actor: Dict[str, Any] = payload.get("git_actor") or {}
-token_secret = git_actor.get("token_secret") or "COMPOSER_SENTINEL_TOKEN"
+token_secret = str(git_actor.get("token_secret") or "COMPOSER_SENTINEL_TOKEN").strip()
+if token_secret not in allowed_token_secret_names():
+    token_secret = "COMPOSER_SENTINEL_TOKEN"
 token_value = os.environ.get(token_secret) or os.environ.get("GITHUB_TOKEN")
 
 def run(cmd, *, check=False, capture_output=False):
@@ -117,13 +131,49 @@ def run(cmd, *, check=False, capture_output=False):
     )
 
 def notice(msg: str) -> None:
-    print(f"::notice::{msg}", file=sys.stderr, flush=True)
+    escaped = (
+        str(msg)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::notice::{escaped}", file=sys.stderr, flush=True)
 
 def warning(msg: str) -> None:
-    print(f"::warning::{msg}", file=sys.stderr, flush=True)
+    escaped = (
+        str(msg)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::warning::{escaped}", file=sys.stderr, flush=True)
 
 def error(msg: str) -> None:
-    print(f"::error::{msg}", file=sys.stderr, flush=True)
+    escaped = (
+        str(msg)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::error::{escaped}", file=sys.stderr, flush=True)
+
+
+def git_push_with_token(refspec: str) -> None:
+    server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    server_host = urllib.parse.urlparse(server_url).netloc or "github.com"
+    encoded = base64.b64encode(f"x-access-token:{token_value}".encode("utf-8")).decode("ascii")
+    header = f"AUTHORIZATION: basic {encoded}"
+    run(
+        [
+            "git",
+            "-c",
+            f"http.https://{server_host}/.extraheader={header}",
+            "push",
+            "origin",
+            refspec,
+        ],
+        check=True,
+    )
 
 if pr_base == production_branch:
     notice("pr.base equals production.branch; nothing to sync")
@@ -277,18 +327,8 @@ if not token_value:
     )
     sys.exit(68)
 
-# Push updated base branch
-run(
-    [
-        "git",
-        "remote",
-        "set-url",
-        "origin",
-        f"https://x-access-token:{token_value}@github.com/{repo}.git",
-    ],
-    check=True,
-)
-run(["git", "push", "origin", pr_base], check=True)
+# Push updated base branch without embedding token in remote URL
+git_push_with_token(pr_base)
 
 if status == "fast-forward":
     notice(f"Fast-forwarded '{pr_base}' from '{production_branch}' and pushed to origin")

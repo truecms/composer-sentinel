@@ -83,6 +83,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -123,11 +124,25 @@ git_actor_payload: Dict[str, Any] = raw_actor if isinstance(raw_actor, dict) els
 
 
 def resolve_pr_token(actor_block: Dict[str, Any]) -> Optional[str]:
+    allowed = {"GITHUB_TOKEN", "COMPOSER_SENTINEL_TOKEN"}
+    extra_allowed = os.environ.get("SENTINEL_ALLOWED_TOKEN_SECRETS", "")
+    for item in extra_allowed.split(","):
+        candidate = item.strip()
+        if candidate:
+            allowed.add(candidate)
+
     secret_name = actor_block.get("token_secret") if isinstance(actor_block, dict) else None
     if isinstance(secret_name, str) and secret_name.strip():
-        candidate = os.environ.get(secret_name.strip())
-        if candidate:
-            return candidate
+        normalized = secret_name.strip()
+        if normalized in allowed:
+            candidate = os.environ.get(normalized)
+            if candidate:
+                return candidate
+        else:
+            print(
+                f"::warning::Ignoring unsupported token secret '{normalized}'",
+                file=sys.stderr,
+            )
     fallback = os.environ.get("GITHUB_TOKEN")
     if fallback:
         return fallback
@@ -860,9 +875,16 @@ guard_script = src_dir / "renovate_guard.sh" if src_dir else None
 if guard_script and guard_script.exists():
     signals_path = None
     if renovate_signals:
-        tmp_path = Path.cwd() / "sentinel-renovate-signals.json"
-        tmp_path.write_text(json.dumps(renovate_signals))
-        signals_path = tmp_path
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            prefix="sentinel-renovate-signals-",
+            suffix=".json",
+            dir=str(Path.cwd()),
+            delete=False,
+            encoding="utf-8",
+        ) as tmp_file:
+            tmp_file.write(json.dumps(renovate_signals))
+            signals_path = Path(tmp_file.name)
 
     try:
         args = [str(guard_script), "check", "--mode", renovate_mode]

@@ -49,12 +49,14 @@ create_sentinel_request() {
   local output="$1"
   python3 - "$output" <<'PY'
 import hashlib
+import base64
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -110,11 +112,23 @@ def _minimal_yaml_load(text: str) -> Dict[str, Any]:
 
 
 def notice(message: str) -> None:
-    print(f"::notice::{message}", file=sys.stderr, flush=True)
+    escaped = (
+        str(message)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::notice::{escaped}", file=sys.stderr, flush=True)
 
 
 def warning(message: str) -> None:
-    print(f"::warning::{message}", file=sys.stderr, flush=True)
+    escaped = (
+        str(message)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::warning::{escaped}", file=sys.stderr, flush=True)
 
 
 def run(cmd: List[str], *, cwd: Path, check: bool = False, capture_output: bool = False) -> subprocess.CompletedProcess:
@@ -469,24 +483,23 @@ def configure_git_identity(workspace: Path) -> None:
 
 
 def push_branch(workspace: Path, repo: str, branch: str, token: str) -> None:
+    server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    server_host = urllib.parse.urlparse(server_url).netloc or "github.com"
+    encoded = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    header = f"AUTHORIZATION: basic {encoded}"
     run(
         [
             "git",
-            "remote",
-            "set-url",
+            "-c",
+            f"http.https://{server_host}/.extraheader={header}",
+            "push",
+            "--force-with-lease",
             "origin",
-            f"https://x-access-token:{token}@github.com/{repo}.git",
+            branch,
         ],
         cwd=workspace,
         check=True,
     )
-    run([
-        "git",
-        "push",
-        "--force-with-lease",
-        "origin",
-        branch,
-    ], cwd=workspace, check=True)
 
 
 def ensure_pr(
@@ -789,6 +802,12 @@ def perform_run() -> Outcome:
     git_actor_email: Optional[str] = None
     git_actor_token_secret: Optional[str] = None
     git_actor_token_value: Optional[str] = None
+    allowed_token_secrets = {"GITHUB_TOKEN", DEFAULT_ACTOR_TOKEN_SECRET}
+    extra_token_secrets = os.environ.get("SENTINEL_ALLOWED_TOKEN_SECRETS", "")
+    for token_name in extra_token_secrets.split(","):
+        candidate = token_name.strip()
+        if candidate:
+            allowed_token_secrets.add(candidate)
 
     git_block = policy_data.get("git") if isinstance(policy_data, dict) else None
     if isinstance(git_block, dict):
@@ -802,7 +821,13 @@ def perform_run() -> Outcome:
             if isinstance(email_val, str) and email_val.strip():
                 git_actor_email = email_val.strip()
             if isinstance(token_secret_val, str) and token_secret_val.strip():
-                git_actor_token_secret = token_secret_val.strip()
+                proposed_secret = token_secret_val.strip()
+                if proposed_secret in allowed_token_secrets:
+                    git_actor_token_secret = proposed_secret
+                else:
+                    warning(
+                        f"Ignoring unsupported git.actor.token_secret '{proposed_secret}'"
+                    )
 
     if git_actor_username and git_actor_email and not git_actor_token_secret:
         git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
@@ -1754,21 +1779,23 @@ def perform_run() -> Outcome:
     elif branches_to_delete and (workspace / ".git").exists():
         if preferred_push_token:
             configure_git_identity(workspace)
-            run(
-                [
-                    "git",
-                    "remote",
-                    "set-url",
-                    "origin",
-                    f"https://x-access-token:{preferred_push_token}@github.com/{repo}.git",
-                ],
-                cwd=workspace,
-                check=True,
-            )
+            server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+            server_host = urllib.parse.urlparse(server_url).netloc or "github.com"
+            encoded = base64.b64encode(
+                f"x-access-token:{preferred_push_token}".encode("utf-8")
+            ).decode("ascii")
+            header = f"AUTHORIZATION: basic {encoded}"
             for obsolete_branch in branches_to_delete:
                 if obsolete_branch != branch_name:
                     run(
-                        ["git", "push", "origin", f":{obsolete_branch}"],
+                        [
+                            "git",
+                            "-c",
+                            f"http.https://{server_host}/.extraheader={header}",
+                            "push",
+                            "origin",
+                            f":{obsolete_branch}",
+                        ],
                         cwd=workspace,
                         capture_output=True,
                         check=False,
@@ -2322,10 +2349,11 @@ main() {
   local command="$1"
   shift || true
 
-  case "${command}" in
+    case "${command}" in
     sentinel)
       if ! has_flag "--request" "$@"; then
-        local req="/tmp/sentinel-request.json"
+        local req
+        req="$(mktemp /tmp/sentinel-request.XXXXXX)"
         export SENTINEL_REQUEST_PATH="${req}"
         create_sentinel_request "${req}"
         set -- --request "${req}" "$@"
@@ -2335,7 +2363,8 @@ main() {
       ;;
     automerge)
       if ! has_flag "--request" "$@"; then
-        local req="/tmp/automerge-request.json"
+        local req
+        req="$(mktemp /tmp/automerge-request.XXXXXX)"
         export AUTOMERGE_REQUEST_PATH="${req}"
         create_automerge_request "${req}"
         set -- --request "${req}" "$@"
@@ -2345,7 +2374,8 @@ main() {
       ;;
     sync)
       if ! has_flag "--request" "$@"; then
-        local req="/tmp/sync-request.json"
+        local req
+        req="$(mktemp /tmp/sync-request.XXXXXX)"
         export SYNC_REQUEST_PATH="${req}"
         create_sync_request "${req}"
         set -- --request "${req}" "$@"

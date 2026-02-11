@@ -44,18 +44,23 @@ RUN apt-get update \
     && update-alternatives --set php /usr/bin/php8.3 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN curl -sS https://getcomposer.org/installer \
-    | php -- \
+RUN curl -fsSLo /tmp/composer-setup.php https://getcomposer.org/installer \
+    && curl -fsSLo /tmp/composer-setup.sig https://composer.github.io/installer.sig \
+    && php -r "if (hash_file('sha384', '/tmp/composer-setup.php') !== trim(file_get_contents('/tmp/composer-setup.sig'))) {fwrite(STDERR, 'Invalid Composer installer signature'.PHP_EOL); exit(1);} " \
+    && php /tmp/composer-setup.php \
         --install-dir=/usr/local/bin \
         --filename=composer \
         --version=${COMPOSER_VERSION} \
+    && rm -f /tmp/composer-setup.php /tmp/composer-setup.sig \
     && composer --version
 
 RUN pip install --no-cache-dir pyyaml
 
-RUN curl -sSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
-    -o /usr/local/bin/yq \
-    && chmod +x /usr/local/bin/yq \
+RUN curl -fsSLo /tmp/yq_linux_amd64 "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
+    && curl -fsSLo /tmp/yq_checksums "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums" \
+    && awk '$1=="yq_linux_amd64"{print $19 "  /tmp/yq_linux_amd64"}' /tmp/yq_checksums | sha256sum -c - \
+    && install -m 0755 /tmp/yq_linux_amd64 /usr/local/bin/yq \
+    && rm -f /tmp/yq_linux_amd64 /tmp/yq_checksums \
     && yq --version
 
 COPY entrypoint.sh /entrypoint.sh

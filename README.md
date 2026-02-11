@@ -58,6 +58,16 @@ templates/
 - Secrets/variables (Source Repository): mirror the `SENTINEL_DOCKER_*` secrets so CI workflows that build/publish the Sentinel Docker image authenticate before pulling or pushing. Do **not** commit these credentials or store them in policy files.
 - Policy requires `runtime.php.version` in `.github/composer-sentinel-settings.yml`; declare the Composer runtime explicitly (e.g. `8.3`) so Sentinel installs/switches to the matching PHP minor before running Composer.
 
+## Security Hardening Upgrade Notes
+- Sentinel now restricts policy-provided `git.actor.token_secret` values to a safe allowlist.
+  - Allowed by default: `GITHUB_TOKEN`, `COMPOSER_SENTINEL_TOKEN`.
+  - If you use another secret name, set `SENTINEL_ALLOWED_TOKEN_SECRETS` to a comma-separated list (for example: `CUSTOM_BOT_TOKEN`).
+- GitHub API base URLs are now validated before attaching bearer tokens.
+  - Allowed by default: `api.github.com` plus the host from `GITHUB_SERVER_URL` when present (GitHub Enterprise Server).
+  - If you call a different approved API host, set `SENTINEL_ALLOWED_GITHUB_API_HOSTS` to a comma-separated host list.
+- Push/auth flows now use authenticated HTTP headers instead of embedding tokens in git remote URLs.
+  - No workflow change is required; this is backward-compatible for existing `GITHUB_TOKEN`/`COMPOSER_SENTINEL_TOKEN` setups.
+
 ## Container Registry Authentication
 Sentinel pulls its Docker image at runtime. To avoid anonymous registry limits and to support private registries:
 

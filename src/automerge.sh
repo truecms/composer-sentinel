@@ -297,11 +297,23 @@ class GitHubError(Exception):
 
 
 def log(level: str, message: str) -> None:
-    print(f"::{level}::{message}", file=sys.stderr)
+    escaped = (
+        str(message)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::{level}::{escaped}", file=sys.stderr)
 
 
 def group(title: str) -> None:
-    print(f"::group::{title}", file=sys.stderr)
+    escaped = (
+        str(title)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::group::{escaped}", file=sys.stderr)
 
 
 def endgroup() -> None:
@@ -332,7 +344,7 @@ def normalise_string_list(value: Any) -> List[str]:
 
 def hashed_merge_sha(repo: str, run_id: str, pr_number: int, branch_name: Optional[str]) -> str:
     key = f"{repo}:{run_id}:{pr_number}:{branch_name or ''}"
-    return hashlib.sha1(key.encode("utf-8")).hexdigest()
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 class GitHubAPI:
@@ -477,12 +489,23 @@ class GitHubAPI:
 
 
 def select_token(payload: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    allowed = {"GITHUB_TOKEN", "COMPOSER_SENTINEL_TOKEN"}
+    extra_allowed = os.environ.get("SENTINEL_ALLOWED_TOKEN_SECRETS", "")
+    for item in extra_allowed.split(","):
+        candidate = item.strip()
+        if candidate:
+            allowed.add(candidate)
+
     git_actor = payload.get("git_actor") if isinstance(payload, dict) else None
     preferred_secret = None
     if isinstance(git_actor, dict):
         token_secret = git_actor.get("token_secret")
         if isinstance(token_secret, str) and token_secret.strip():
-            preferred_secret = token_secret.strip()
+            normalized = token_secret.strip()
+            if normalized in allowed:
+                preferred_secret = normalized
+            else:
+                log("warning", f"Ignoring unsupported token secret '{normalized}'")
     candidates: List[Tuple[str, str]] = []
     if preferred_secret:
         env_value = os.environ.get(preferred_secret)

@@ -2,6 +2,14 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [1.0.27] - 2026-02-11
+### Changed
+- Hardened GitHub token handling by removing token-in-URL git operations and avoiding token CLI argument passing in unknown-severity sync flows.
+- Added allowlists for policy-selected token secret names and GitHub API hosts, including documentation for custom host/secret upgrades.
+- Improved GitHub Actions output and command safety by using multiline-safe output writes and escaping workflow command messages.
+- Switched transient request/signal files to safer temporary-file patterns and randomized request file names.
+- Added integrity verification for Composer installer and `yq` binary downloads in the Docker image build.
+
 ## [1.0.26] - 2025-12-12
 ### Fixed
 - Corrected auto-merge logic to strictly respect `branch_prefix` configuration, preventing unrelated PRs from being merged.
