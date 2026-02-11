@@ -78,6 +78,7 @@ python3 - "${REQUEST}" "${SIMULATE}" <<'PY'
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -332,7 +333,7 @@ def normalise_string_list(value: Any) -> List[str]:
 
 def hashed_merge_sha(repo: str, run_id: str, pr_number: int, branch_name: Optional[str]) -> str:
     key = f"{repo}:{run_id}:{pr_number}:{branch_name or ''}"
-    return hashlib.sha1(key.encode("utf-8")).hexdigest()
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 class GitHubAPI:
@@ -476,13 +477,26 @@ class GitHubAPI:
         return data or {}
 
 
+ALLOWED_TOKEN_ENV_PATTERN = re.compile(
+    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
+)
+
+
+def _is_allowed_token_env(name: str) -> bool:
+    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
+
+
 def select_token(payload: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
     git_actor = payload.get("git_actor") if isinstance(payload, dict) else None
     preferred_secret = None
     if isinstance(git_actor, dict):
         token_secret = git_actor.get("token_secret")
         if isinstance(token_secret, str) and token_secret.strip():
-            preferred_secret = token_secret.strip()
+            candidate_name = token_secret.strip()
+            if _is_allowed_token_env(candidate_name):
+                preferred_secret = candidate_name
+            else:
+                log("warning", f"token_secret '{candidate_name}' is not in the allowed pattern; ignoring")
     candidates: List[Tuple[str, str]] = []
     if preferred_secret:
         env_value = os.environ.get(preferred_secret)
@@ -658,6 +672,10 @@ simulate = sys.argv[2]
 
 payload = read_payload(request_path)
 repo = payload.get("repo", "unknown/repo")
+_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+if not _REPO_RE.match(repo):
+    log("error", f"Invalid repository format: {repo!r}")
+    sys.exit(64)
 run_id = str(payload.get("run_id", "0"))
 pr_number = int(payload.get("pr_number", 0)) if payload.get("pr_number") else 0
 merge_method = str(payload.get("merge_method", "merge") or "merge").lower()
