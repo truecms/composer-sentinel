@@ -58,9 +58,12 @@ RUN pip install --no-cache-dir pyyaml
 
 RUN curl -fsSLo /tmp/yq_linux_amd64 "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
     && curl -fsSLo /tmp/yq_checksums "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums" \
-    && awk '$1=="yq_linux_amd64"{print $19 "  /tmp/yq_linux_amd64"}' /tmp/yq_checksums | sha256sum -c - \
+    && curl -fsSLo /tmp/yq_checksums_hashes_order "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums_hashes_order" \
+    && sha256_col="$(awk '$1=="SHA-256"{print NR+1; exit}' /tmp/yq_checksums_hashes_order)" \
+    && test -n "${sha256_col}" \
+    && awk -v file="yq_linux_amd64" -v col="${sha256_col}" '$1==file{print $col "  /tmp/yq_linux_amd64"; found=1} END{exit found ? 0 : 1}' /tmp/yq_checksums | sha256sum -c - \
     && install -m 0755 /tmp/yq_linux_amd64 /usr/local/bin/yq \
-    && rm -f /tmp/yq_linux_amd64 /tmp/yq_checksums \
+    && rm -f /tmp/yq_linux_amd64 /tmp/yq_checksums /tmp/yq_checksums_hashes_order \
     && yq --version
 
 COPY entrypoint.sh /entrypoint.sh

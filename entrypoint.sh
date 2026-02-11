@@ -2367,6 +2367,9 @@ main() {
         req="$(mktemp /tmp/automerge-request.XXXXXX)"
         export AUTOMERGE_REQUEST_PATH="${req}"
         create_automerge_request "${req}"
+        if [[ "${AUTOMERGE_TEST_MODE:-0}" == "1" ]]; then
+          install -m 600 "${req}" /tmp/automerge-request.json
+        fi
         set -- --request "${req}" "$@"
       fi
       "$(resolve_script "docker_auth")" login || true
