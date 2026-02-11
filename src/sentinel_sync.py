@@ -78,8 +78,15 @@ def resolve_branches(policy: Dict[str, Any]) -> Tuple[str, str]:
     return production_branch, base_branch
 
 
+def _sanitize_output_value(value: str) -> str:
+    """Strip characters that could break GITHUB_OUTPUT delimiters."""
+    return value.replace("\n", "").replace("\r", "")
+
+
 def write_github_output(production: str, base: str) -> None:
     output_path = os.environ.get("GITHUB_OUTPUT")
+    production = _sanitize_output_value(production)
+    base = _sanitize_output_value(base)
     if not output_path:
         print(f"production={production}")
         print(f"base={base}")
