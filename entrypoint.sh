@@ -71,6 +71,19 @@ DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
 CONFIG_UPGRADE_BRANCH = "sentinel/configuration-updgrade"
 
+ALLOWED_TOKEN_ENV_PATTERN = re.compile(
+    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
+)
+
+def _is_allowed_token_env(name: str) -> bool:
+    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
+
+REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+def _validate_repo(repo: str) -> None:
+    if not REPO_NAME_RE.match(repo):
+        raise SystemExit(f"Invalid GITHUB_REPOSITORY format: {repo!r}")
+
 from render_pr import GitHubClient, GitHubError  # type: ignore
 from composer_audit import parse_audit
 
@@ -469,19 +482,12 @@ def configure_git_identity(workspace: Path) -> None:
 
 
 def push_branch(workspace: Path, repo: str, branch: str, token: str) -> None:
-    run(
-        [
-            "git",
-            "remote",
-            "set-url",
-            "origin",
-            f"https://x-access-token:{token}@github.com/{repo}.git",
-        ],
-        cwd=workspace,
-        check=True,
-    )
+    import base64 as _b64
+    _auth_value = _b64.b64encode(f"x-access-token:{token}".encode()).decode()
+    _auth_header = f"AUTHORIZATION: basic {_auth_value}"
     run([
         "git",
+        "-c", f"http.https://github.com/.extraheader={_auth_header}",
         "push",
         "--force-with-lease",
         "origin",
@@ -682,6 +688,7 @@ def maybe_create_configuration_upgrade_pr(
 def perform_run() -> Outcome:
     workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
     repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
+    _validate_repo(repo)
     owner, repo_name = (repo.split("/", 1) + [""])[:2]
 
     raw_policy_input = (
@@ -802,7 +809,13 @@ def perform_run() -> Outcome:
             if isinstance(email_val, str) and email_val.strip():
                 git_actor_email = email_val.strip()
             if isinstance(token_secret_val, str) and token_secret_val.strip():
-                git_actor_token_secret = token_secret_val.strip()
+                candidate_name = token_secret_val.strip()
+                if _is_allowed_token_env(candidate_name):
+                    git_actor_token_secret = candidate_name
+                else:
+                    warning(
+                        f"token_secret '{candidate_name}' is not in the allowed pattern; ignoring"
+                    )
 
     if git_actor_username and git_actor_email and not git_actor_token_secret:
         git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
@@ -1754,21 +1767,17 @@ def perform_run() -> Outcome:
     elif branches_to_delete and (workspace / ".git").exists():
         if preferred_push_token:
             configure_git_identity(workspace)
-            run(
-                [
-                    "git",
-                    "remote",
-                    "set-url",
-                    "origin",
-                    f"https://x-access-token:{preferred_push_token}@github.com/{repo}.git",
-                ],
-                cwd=workspace,
-                check=True,
-            )
+            import base64 as _b64
+            _auth_value = _b64.b64encode(f"x-access-token:{preferred_push_token}".encode()).decode()
+            _auth_header = f"AUTHORIZATION: basic {_auth_value}"
             for obsolete_branch in branches_to_delete:
                 if obsolete_branch != branch_name:
                     run(
-                        ["git", "push", "origin", f":{obsolete_branch}"],
+                        [
+                            "git",
+                            "-c", f"http.https://github.com/.extraheader={_auth_header}",
+                            "push", "origin", f":{obsolete_branch}",
+                        ],
                         cwd=workspace,
                         capture_output=True,
                         check=False,
@@ -1908,6 +1917,13 @@ DEFAULT_BRANCH_COMPONENT = "composer-sentinel"
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
+
+ALLOWED_TOKEN_ENV_PATTERN = re.compile(
+    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
+)
+
+def _is_allowed_token_env(name: str) -> bool:
+    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
 
 
 def minimal_yaml_load(text: str) -> Dict[str, Any]:
@@ -2115,7 +2131,11 @@ if isinstance(policy_data, dict):
             if isinstance(username_val, str) and username_val.strip():
                 git_actor_username = username_val.strip()
             if isinstance(token_secret_val, str) and token_secret_val.strip():
-                git_actor_token_secret = token_secret_val.strip()
+                candidate_name = token_secret_val.strip()
+                if _is_allowed_token_env(candidate_name):
+                    git_actor_token_secret = candidate_name
+                else:
+                    print(f"::warning::token_secret '{candidate_name}' is not in the allowed pattern; ignoring", file=sys.stderr)
 
 if git_actor_username and not git_actor_token_secret:
     git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
@@ -2150,6 +2170,7 @@ create_sync_request() {
   python3 - "$output" <<'PY'
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -2158,6 +2179,13 @@ DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
+
+ALLOWED_TOKEN_ENV_PATTERN = re.compile(
+    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
+)
+
+def _is_allowed_token_env(name: str) -> bool:
+    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
 
 
 def minimal_yaml_load(text: str) -> Dict[str, Any]:
@@ -2290,7 +2318,11 @@ if isinstance(policy_data, dict):
             if isinstance(username_val, str) and username_val.strip():
                 git_actor_username = username_val.strip()
             if isinstance(token_secret_val, str) and token_secret_val.strip():
-                git_actor_token_secret = token_secret_val.strip()
+                candidate_name = token_secret_val.strip()
+                if _is_allowed_token_env(candidate_name):
+                    git_actor_token_secret = candidate_name
+                else:
+                    print(f"::warning::token_secret '{candidate_name}' is not in the allowed pattern; ignoring", file=sys.stderr)
 
 if git_actor_username and not git_actor_token_secret:
     git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
