@@ -250,7 +250,7 @@ PY
 
     "$0" render --request "${REQUEST}" >"${tmp_payload}"
 
-    python3 - "${REQUEST}" "${tmp_payload}" "${REPO}" "${ISSUE_NUMBER}" "${TOKEN}" "${API_URL}" "${DRY_RUN}" "${SCRIPT_DIR}" <<'PY'
+    _SENTINEL_SYNC_TOKEN="${TOKEN}" python3 - "${REQUEST}" "${tmp_payload}" "${REPO}" "${ISSUE_NUMBER}" "${API_URL}" "${DRY_RUN}" "${SCRIPT_DIR}" <<'PY'
 import json
 import os
 import sys
@@ -260,10 +260,10 @@ request_path = Path(sys.argv[1])
 render_path = Path(sys.argv[2])
 repo = sys.argv[3]
 issue_number = sys.argv[4]
-token = sys.argv[5] or os.environ.get("GITHUB_TOKEN", "")
-api_url = sys.argv[6] or os.environ.get("GITHUB_API_URL", "https://api.github.com")
-dry_run = sys.argv[7].lower() == "true"
-src_dir = Path(sys.argv[8])
+token = os.environ.get("_SENTINEL_SYNC_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
+api_url = sys.argv[5] or os.environ.get("GITHUB_API_URL", "https://api.github.com")
+dry_run = sys.argv[6].lower() == "true"
+src_dir = Path(sys.argv[7])
 
 if not token:
     print("::error::GITHUB_TOKEN or --token is required for sync", file=sys.stderr)
@@ -278,7 +278,11 @@ except json.JSONDecodeError as exc:  # pragma: no cover - defensive
     print(f"::error::Failed to parse rendered payload: {exc}", file=sys.stderr)
     sys.exit(65)
 
-client = GitHubClient(token=token, api_url=api_url)
+try:
+    client = GitHubClient(token=token, api_url=api_url)
+except ValueError as exc:
+    print(f"::error::Invalid GitHub client configuration: {exc}", file=sys.stderr)
+    sys.exit(65)
 issue = None
 if issue_number:
     try:

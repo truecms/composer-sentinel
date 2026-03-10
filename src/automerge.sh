@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+export SENTINEL_SRC_DIR="${SCRIPT_DIR}"
+
 usage() {
   cat <<'USAGE' >&2
 Usage: automerge --request <path> [--output json] [--simulate <pending|blocked>]
@@ -78,6 +81,7 @@ python3 - "${REQUEST}" "${SIMULATE}" <<'PY'
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -85,6 +89,10 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+SRC_DIR = Path(os.environ.get("SENTINEL_SRC_DIR", Path(__file__).parent if "__file__" in dir() else "."))
+sys.path.insert(0, str(SRC_DIR))
+from security import is_allowed_token_env as _is_allowed_token_env, is_valid_repo  # type: ignore
 
 SUCCESS_CHECK_CONCLUSIONS = {"success", "neutral", "skipped"}
 SUCCESS_STATUS_STATES = {"success"}
@@ -296,12 +304,16 @@ class GitHubError(Exception):
         super().__init__(message)
 
 
+def _escape_workflow_cmd(value: str) -> str:
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def log(level: str, message: str) -> None:
-    print(f"::{level}::{message}", file=sys.stderr)
+    print(f"::{level}::{_escape_workflow_cmd(message)}", file=sys.stderr)
 
 
 def group(title: str) -> None:
-    print(f"::group::{title}", file=sys.stderr)
+    print(f"::group::{_escape_workflow_cmd(title)}", file=sys.stderr)
 
 
 def endgroup() -> None:
@@ -332,7 +344,7 @@ def normalise_string_list(value: Any) -> List[str]:
 
 def hashed_merge_sha(repo: str, run_id: str, pr_number: int, branch_name: Optional[str]) -> str:
     key = f"{repo}:{run_id}:{pr_number}:{branch_name or ''}"
-    return hashlib.sha1(key.encode("utf-8")).hexdigest()
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 class GitHubAPI:
@@ -482,7 +494,11 @@ def select_token(payload: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]
     if isinstance(git_actor, dict):
         token_secret = git_actor.get("token_secret")
         if isinstance(token_secret, str) and token_secret.strip():
-            preferred_secret = token_secret.strip()
+            candidate_name = token_secret.strip()
+            if _is_allowed_token_env(candidate_name):
+                preferred_secret = candidate_name
+            else:
+                log("warning", f"token_secret '{candidate_name}' is not in the allowed pattern; ignoring")
     candidates: List[Tuple[str, str]] = []
     if preferred_secret:
         env_value = os.environ.get(preferred_secret)
@@ -658,6 +674,9 @@ simulate = sys.argv[2]
 
 payload = read_payload(request_path)
 repo = payload.get("repo", "unknown/repo")
+if not is_valid_repo(repo):
+    log("error", f"Invalid repository format: {repo!r}")
+    sys.exit(64)
 run_id = str(payload.get("run_id", "0"))
 pr_number = int(payload.get("pr_number", 0)) if payload.get("pr_number") else 0
 merge_method = str(payload.get("merge_method", "merge") or "merge").lower()

@@ -47,11 +47,14 @@ RUN apt-get update \
     && update-alternatives --set php /usr/bin/php8.3 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN curl -sS https://getcomposer.org/installer \
-    | php -- \
+RUN curl -fsSLo /tmp/composer-setup.php https://getcomposer.org/installer \
+    && curl -fsSLo /tmp/composer-setup.sig https://composer.github.io/installer.sig \
+    && php -r "if (hash_file('sha384', '/tmp/composer-setup.php') !== trim(file_get_contents('/tmp/composer-setup.sig'))) {fwrite(STDERR, 'Invalid Composer installer signature'.PHP_EOL); exit(1);} " \
+    && php /tmp/composer-setup.php \
         --install-dir=/usr/local/bin \
         --filename=composer \
         --version=${COMPOSER_VERSION} \
+    && rm -f /tmp/composer-setup.php /tmp/composer-setup.sig \
     && composer --version
 
 # Pin AI helper dependencies for reproducible Docker builds (updated 2025-10-07).
@@ -67,9 +70,15 @@ RUN set -eux; \
         arm64|aarch64) YQ_ARCH="arm64" ;; \
         *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
-    curl -sSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${YQ_ARCH}" \
-        -o /usr/local/bin/yq \
-    && chmod +x /usr/local/bin/yq \
+    YQ_BIN="yq_linux_${YQ_ARCH}"; \
+    curl -fsSLo "/tmp/${YQ_BIN}" "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/${YQ_BIN}" \
+    && curl -fsSLo /tmp/yq_checksums "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums" \
+    && curl -fsSLo /tmp/yq_checksums_hashes_order "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums_hashes_order" \
+    && sha256_col="$(awk '$1=="SHA-256"{print NR+1; exit}' /tmp/yq_checksums_hashes_order)" \
+    && test -n "${sha256_col}" \
+    && awk -v file="${YQ_BIN}" -v col="${sha256_col}" -v path="/tmp/${YQ_BIN}" '$1==file{print $col "  " path; found=1} END{exit found ? 0 : 1}' /tmp/yq_checksums | sha256sum -c - \
+    && install -m 0755 "/tmp/${YQ_BIN}" /usr/local/bin/yq \
+    && rm -f "/tmp/${YQ_BIN}" /tmp/yq_checksums /tmp/yq_checksums_hashes_order \
     && yq --version
 
 COPY entrypoint.sh /entrypoint.sh
