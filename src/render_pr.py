@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import sys
@@ -57,7 +58,7 @@ class GitHubClient:
         if not token:
             raise ValueError("GitHub token is required")
         self._token = token
-        self._api_url = api_url.rstrip("/")
+        self._api_url = self._validate_api_url(api_url)
         self._max_retries = max(1, max_retries)
         self._backoff_factor = backoff_factor
         self._user_agent = user_agent
@@ -243,6 +244,51 @@ class GitHubClient:
                 f"::warning::GitHub rate limit nearly exhausted ({remaining_int}/{limit_int}){reset_str}",
                 file=sys.stderr,
             )
+
+    def _validate_api_url(self, api_url: str) -> str:
+        parsed = urllib.parse.urlparse(api_url)
+        if parsed.scheme != "https":
+            raise ValueError("GitHub API URL must use https")
+        if not parsed.hostname:
+            raise ValueError("GitHub API URL must include a hostname")
+        if parsed.username or parsed.password:
+            raise ValueError("GitHub API URL must not include inline credentials")
+
+        host = parsed.hostname.lower()
+        try:
+            host_ip = ipaddress.ip_address(host)
+        except ValueError:
+            host_ip = None
+        if host_ip and (
+            host_ip.is_private
+            or host_ip.is_loopback
+            or host_ip.is_link_local
+            or host_ip.is_multicast
+            or host_ip.is_unspecified
+            or host_ip.is_reserved
+        ):
+            raise ValueError("GitHub API URL host must not be a local/private IP address")
+
+        allowed_hosts = {"api.github.com"}
+        server_url = os.environ.get("GITHUB_SERVER_URL", "").strip()
+        if server_url:
+            server_host = urllib.parse.urlparse(server_url).hostname
+            if server_host:
+                allowed_hosts.add(server_host.lower())
+        extra_hosts = os.environ.get("SENTINEL_ALLOWED_GITHUB_API_HOSTS", "").strip()
+        if extra_hosts:
+            for value in extra_hosts.split(","):
+                candidate = value.strip().lower()
+                if candidate:
+                    allowed_hosts.add(candidate)
+
+        if host not in allowed_hosts:
+            raise ValueError(
+                "GitHub API host is not in the allowed host set. "
+                "Set SENTINEL_ALLOWED_GITHUB_API_HOSTS to permit additional hosts."
+            )
+
+        return api_url.rstrip("/")
 
 
 # ---------------------------------------------------------------------------

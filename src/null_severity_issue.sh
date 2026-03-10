@@ -278,7 +278,11 @@ except json.JSONDecodeError as exc:  # pragma: no cover - defensive
     print(f"::error::Failed to parse rendered payload: {exc}", file=sys.stderr)
     sys.exit(65)
 
-client = GitHubClient(token=token, api_url=api_url)
+try:
+    client = GitHubClient(token=token, api_url=api_url)
+except ValueError as exc:
+    print(f"::error::Invalid GitHub client configuration: {exc}", file=sys.stderr)
+    sys.exit(65)
 issue = None
 if issue_number:
     try:

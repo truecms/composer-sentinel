@@ -303,11 +303,23 @@ class GitHubError(Exception):
 
 
 def log(level: str, message: str) -> None:
-    print(f"::{level}::{message}", file=sys.stderr)
+    escaped = (
+        str(message)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::{level}::{escaped}", file=sys.stderr)
 
 
 def group(title: str) -> None:
-    print(f"::group::{title}", file=sys.stderr)
+    escaped = (
+        str(title)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::group::{escaped}", file=sys.stderr)
 
 
 def endgroup() -> None:
