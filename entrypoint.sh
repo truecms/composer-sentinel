@@ -143,6 +143,7 @@ setup_ai_environment() {
 create_sentinel_request() {
   local output="$1"
   python3 - "$output" <<'PY'
+import base64
 import hashlib
 import json
 import os
@@ -166,19 +167,11 @@ DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
 CONFIG_UPGRADE_BRANCH = "sentinel/configuration-updgrade"
 
-ALLOWED_TOKEN_ENV_PATTERN = re.compile(
-    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
+from security import (  # type: ignore
+    is_allowed_token_env as _is_allowed_token_env,
+    validate_repo as _validate_repo,
+    build_auth_header,
 )
-
-def _is_allowed_token_env(name: str) -> bool:
-    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
-
-REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
-
-def _validate_repo(repo: str) -> None:
-    if not REPO_NAME_RE.match(repo):
-        raise SystemExit(f"Invalid GITHUB_REPOSITORY format: {repo!r}")
-
 from render_pr import GitHubClient, GitHubError  # type: ignore
 from composer_audit import parse_audit
 
@@ -606,9 +599,7 @@ def configure_git_identity(workspace: Path) -> None:
 
 
 def push_branch(workspace: Path, repo: str, branch: str, token: str) -> None:
-    import base64 as _b64
-    _auth_value = _b64.b64encode(f"x-access-token:{token}".encode()).decode()
-    _auth_header = f"AUTHORIZATION: basic {_auth_value}"
+    _auth_header = build_auth_header(token)
     run([
         "git",
         "-c", f"http.https://github.com/.extraheader={_auth_header}",
@@ -1874,10 +1865,15 @@ def perform_run() -> Outcome:
                 )
                 pr_number = pr.get("number") if pr else None
                 pr_url = pr.get("html_url") if pr else None
+                _cleanup_header = build_auth_header(preferred_push_token)
                 for obsolete_branch in branches_to_delete:
                     if obsolete_branch != branch_name:
                         run(
-                            ["git", "push", "origin", f":{obsolete_branch}"],
+                            [
+                                "git",
+                                "-c", f"http.https://github.com/.extraheader={_cleanup_header}",
+                                "push", "origin", f":{obsolete_branch}",
+                            ],
                             cwd=workspace,
                             capture_output=True,
                             check=False,
@@ -1893,9 +1889,7 @@ def perform_run() -> Outcome:
     elif branches_to_delete and (workspace / ".git").exists():
         if preferred_push_token:
             configure_git_identity(workspace)
-            import base64 as _b64
-            _auth_value = _b64.b64encode(f"x-access-token:{preferred_push_token}".encode()).decode()
-            _auth_header = f"AUTHORIZATION: basic {_auth_value}"
+            _auth_header = build_auth_header(preferred_push_token)
             for obsolete_branch in branches_to_delete:
                 if obsolete_branch != branch_name:
                     run(
@@ -2192,19 +2186,17 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
+SRC_DIR = ROOT_DIR / "src"
+sys.path.insert(0, str(SRC_DIR))
+from security import is_allowed_token_env as _is_allowed_token_env, validate_repo as _validate_repo  # type: ignore
+
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 DEFAULT_BRANCH_PREFIX = "deps/"
 DEFAULT_BRANCH_COMPONENT = "composer-sentinel"
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
-
-ALLOWED_TOKEN_ENV_PATTERN = re.compile(
-    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
-)
-
-def _is_allowed_token_env(name: str) -> bool:
-    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
 
 
 def minimal_yaml_load(text: str) -> Dict[str, Any]:
@@ -2316,6 +2308,7 @@ def sanitize_branch_component(value: str) -> str:
 
 output_path = Path(os.environ.get("AUTOMERGE_REQUEST_PATH"))
 repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
+_validate_repo(repo)
 run_id = os.environ.get("GITHUB_RUN_ID", "0")
 
 workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
@@ -2464,17 +2457,15 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
+SRC_DIR = ROOT_DIR / "src"
+sys.path.insert(0, str(SRC_DIR))
+from security import is_allowed_token_env as _is_allowed_token_env, validate_repo as _validate_repo  # type: ignore
+
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
-
-ALLOWED_TOKEN_ENV_PATTERN = re.compile(
-    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
-)
-
-def _is_allowed_token_env(name: str) -> bool:
-    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
 
 
 def minimal_yaml_load(text: str) -> Dict[str, Any]:
@@ -2545,6 +2536,7 @@ def extract_production_branch(data: Dict[str, Any]) -> Optional[str]:
 
 
 repo = os.environ.get("GITHUB_REPOSITORY", "unknown/repo")
+_validate_repo(repo)
 run_id = os.environ.get("GITHUB_RUN_ID", "0")
 
 workspace = Path(os.environ.get("GITHUB_WORKSPACE", "/github/workspace"))
