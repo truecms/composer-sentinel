@@ -115,12 +115,16 @@ def _minimal_yaml_load(text: str) -> Dict[str, Any]:
     return root
 
 
+def _escape_workflow_cmd(value: str) -> str:
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def notice(message: str) -> None:
-    print(f"::notice::{message}", file=sys.stderr, flush=True)
+    print(f"::notice::{_escape_workflow_cmd(message)}", file=sys.stderr, flush=True)
 
 
 def warning(message: str) -> None:
-    print(f"::warning::{message}", file=sys.stderr, flush=True)
+    print(f"::warning::{_escape_workflow_cmd(message)}", file=sys.stderr, flush=True)
 
 
 def run(cmd: List[str], *, cwd: Path, check: bool = False, capture_output: bool = False) -> subprocess.CompletedProcess:
@@ -2349,7 +2353,8 @@ main() {
   case "${command}" in
     sentinel)
       if ! has_flag "--request" "$@"; then
-        local req="/tmp/sentinel-request.json"
+        local req
+        req="$(mktemp /tmp/sentinel-request.XXXXXX)"
         export SENTINEL_REQUEST_PATH="${req}"
         create_sentinel_request "${req}"
         set -- --request "${req}" "$@"
@@ -2359,9 +2364,13 @@ main() {
       ;;
     automerge)
       if ! has_flag "--request" "$@"; then
-        local req="/tmp/automerge-request.json"
+        local req
+        req="$(mktemp /tmp/automerge-request.XXXXXX)"
         export AUTOMERGE_REQUEST_PATH="${req}"
         create_automerge_request "${req}"
+        if [[ "${AUTOMERGE_TEST_MODE:-0}" == "1" ]]; then
+          install -m 600 "${req}" /tmp/automerge-request.json
+        fi
         set -- --request "${req}" "$@"
       fi
       "$(resolve_script "docker_auth")" login || true
@@ -2369,7 +2378,8 @@ main() {
       ;;
     sync)
       if ! has_flag "--request" "$@"; then
-        local req="/tmp/sync-request.json"
+        local req
+        req="$(mktemp /tmp/sync-request.XXXXXX)"
         export SYNC_REQUEST_PATH="${req}"
         create_sync_request "${req}"
         set -- --request "${req}" "$@"

@@ -133,14 +133,17 @@ def run(cmd, *, check=False, capture_output=False):
         text=True,
     )
 
+def _escape_workflow_cmd(value: str) -> str:
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
 def notice(msg: str) -> None:
-    print(f"::notice::{msg}", file=sys.stderr, flush=True)
+    print(f"::notice::{_escape_workflow_cmd(msg)}", file=sys.stderr, flush=True)
 
 def warning(msg: str) -> None:
-    print(f"::warning::{msg}", file=sys.stderr, flush=True)
+    print(f"::warning::{_escape_workflow_cmd(msg)}", file=sys.stderr, flush=True)
 
 def error(msg: str) -> None:
-    print(f"::error::{msg}", file=sys.stderr, flush=True)
+    print(f"::error::{_escape_workflow_cmd(msg)}", file=sys.stderr, flush=True)
 
 if pr_base == production_branch:
     notice("pr.base equals production.branch; nothing to sync")
