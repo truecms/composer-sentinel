@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+from security import sanitize_output_value as _sanitize_output_value  # type: ignore
+
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
 
@@ -80,6 +82,8 @@ def resolve_branches(policy: Dict[str, Any]) -> Tuple[str, str]:
 
 def write_github_output(production: str, base: str) -> None:
     output_path = os.environ.get("GITHUB_OUTPUT")
+    production = _sanitize_output_value(production)
+    base = _sanitize_output_value(base)
     if not output_path:
         print(f"production={production}")
         print(f"base={base}")

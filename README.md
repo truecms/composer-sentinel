@@ -276,6 +276,50 @@ When `self_update.enabled: true`, Sentinel emits tasks for `src/self_update.py` 
 3. Create a GitHub Release referencing the tag; optionally publish to the GitHub Marketplace for discoverability.
 4. Maintain a moving major tag (`v1`) so consumers can pin without adopting breaking changes.
 
+## Security Hardening
+
+### Breaking Change: `token_secret` Allowlist
+
+Starting with this release, the `git.actor.token_secret` field in your policy YAML is validated against an allowlist. Only the following environment variable names are accepted:
+
+- `GITHUB_TOKEN`
+- `COMPOSER_SENTINEL_TOKEN`
+- `SENTINEL_<NAME>_TOKEN` (any name matching `SENTINEL_[A-Z_]+_TOKEN`)
+
+**If your policy uses a custom `token_secret` name that does not match these patterns**, Sentinel will emit a warning and fall back to `COMPOSER_SENTINEL_TOKEN` / `GITHUB_TOKEN`.
+
+#### Migration Steps
+
+1. Check your `.github/composer-sentinel-settings.yml` for the `git.actor.token_secret` value.
+2. If it matches one of the allowed patterns above, no action is needed.
+3. If it uses a custom name (e.g. `MY_DEPLOY_TOKEN`), rename the GitHub Actions secret to use one of the allowed patterns:
+   - Rename the secret to `SENTINEL_DEPLOY_TOKEN` (or any `SENTINEL_*_TOKEN` pattern).
+   - Update `token_secret` in your policy file to match.
+   - Update your workflow `env:` block to pass the secret under the new name.
+
+**Example migration:**
+```yaml
+# Before (will be rejected):
+git:
+  actor:
+    token_secret: MY_DEPLOY_TOKEN
+
+# After:
+git:
+  actor:
+    token_secret: SENTINEL_DEPLOY_TOKEN
+```
+
+### Other Security Improvements (Non-Breaking)
+
+- **Token no longer embedded in git remote URLs** — credentials are now passed via `http.extraheader` to avoid leaking tokens in git config, process listings, and error messages.
+- **GITHUB_OUTPUT sanitisation** — newline characters are stripped from values written to `$GITHUB_OUTPUT` to prevent delimiter injection.
+- **PHP version validation** — the `runtime.php.version` value is validated against a strict digits-and-dots pattern before being used in package installation.
+- **Token passed via environment** — the null-severity-issue sync command no longer passes the GitHub token as a CLI argument (visible in `/proc`); it uses an environment variable instead.
+- **SHA-256 for merge identifiers** — the automerge hash function has been upgraded from SHA-1 to SHA-256.
+- **Repository name validation** — `GITHUB_REPOSITORY` is validated against `owner/repo` format to prevent injection through malformed values.
+- **yq checksum verification** — the Dockerfile now verifies the SHA-256 checksum of the downloaded `yq` binary.
+
 ## Contributing
 - Follow the project's constitution (`AGENTS.md`) and task checklist in `specs/001-implement-composer-sentinel/tasks.md`.
 - Keep schema, documentation, and behaviour changes in the same pull request.
