@@ -319,6 +319,12 @@ git:
 - **SHA-256 for merge identifiers** — the automerge hash function has been upgraded from SHA-1 to SHA-256.
 - **Repository name validation** — `GITHUB_REPOSITORY` is validated against `owner/repo` format to prevent injection through malformed values.
 - **yq checksum verification** — the Dockerfile now verifies the SHA-256 checksum of the downloaded `yq` binary.
+- **Composer installer signature verification** — the Dockerfile now verifies the SHA-384 signature of the Composer installer before execution.
+- **GitHub API URL validation** — API base URLs are validated for HTTPS, non-private IP, and host allowlisting before attaching bearer tokens. Set `SENTINEL_ALLOWED_GITHUB_API_HOSTS` for custom approved hosts.
+- **Workflow command escaping** — `notice()`, `warning()`, `error()`, and `group()` messages are escaped to prevent `%`, `\r`, and `\n` injection into GitHub Actions workflow commands.
+- **Randomised request files** — transient request JSON files now use `mktemp` with randomised suffixes instead of predictable paths.
+- **Secure temporary files** — renovate signal files use `tempfile.NamedTemporaryFile` for safer temporary file handling.
+- **Multiline-safe GITHUB_OUTPUT** — output writes use heredoc delimiters to prevent value injection across output boundaries.
 
 ## Contributing
 - Follow the project's constitution (`AGENTS.md`) and task checklist in `specs/001-implement-composer-sentinel/tasks.md`.

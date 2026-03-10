@@ -83,6 +83,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -874,9 +875,16 @@ guard_script = src_dir / "renovate_guard.sh" if src_dir else None
 if guard_script and guard_script.exists():
     signals_path = None
     if renovate_signals:
-        tmp_path = Path.cwd() / "sentinel-renovate-signals.json"
-        tmp_path.write_text(json.dumps(renovate_signals))
-        signals_path = tmp_path
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            prefix="sentinel-renovate-signals-",
+            suffix=".json",
+            dir=str(Path.cwd()),
+            delete=False,
+            encoding="utf-8",
+        ) as tmp_file:
+            tmp_file.write(json.dumps(renovate_signals))
+            signals_path = Path(tmp_file.name)
 
     try:
         args = [str(guard_script), "check", "--mode", renovate_mode]
