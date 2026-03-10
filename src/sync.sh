@@ -133,32 +133,17 @@ def run(cmd, *, check=False, capture_output=False):
         text=True,
     )
 
+def _escape_workflow_cmd(value: str) -> str:
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
 def notice(msg: str) -> None:
-    escaped = (
-        str(msg)
-        .replace("%", "%25")
-        .replace("\r", "%0D")
-        .replace("\n", "%0A")
-    )
-    print(f"::notice::{escaped}", file=sys.stderr, flush=True)
+    print(f"::notice::{_escape_workflow_cmd(msg)}", file=sys.stderr, flush=True)
 
 def warning(msg: str) -> None:
-    escaped = (
-        str(msg)
-        .replace("%", "%25")
-        .replace("\r", "%0D")
-        .replace("\n", "%0A")
-    )
-    print(f"::warning::{escaped}", file=sys.stderr, flush=True)
+    print(f"::warning::{_escape_workflow_cmd(msg)}", file=sys.stderr, flush=True)
 
 def error(msg: str) -> None:
-    escaped = (
-        str(msg)
-        .replace("%", "%25")
-        .replace("\r", "%0D")
-        .replace("\n", "%0A")
-    )
-    print(f"::error::{escaped}", file=sys.stderr, flush=True)
+    print(f"::error::{_escape_workflow_cmd(msg)}", file=sys.stderr, flush=True)
 
 if pr_base == production_branch:
     notice("pr.base equals production.branch; nothing to sync")
