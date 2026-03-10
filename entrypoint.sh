@@ -79,6 +79,12 @@ from security import (  # type: ignore
 )
 from render_pr import GitHubClient, GitHubError  # type: ignore
 from composer_audit import parse_audit
+from remediation import (  # type: ignore
+    build_audit_args as remediation_build_audit_args,
+    build_require_command as remediation_build_require_command,
+    build_revdep_graph as remediation_build_revdep_graph,
+    resolve_remediation_targets as remediation_resolve_targets,
+)
 
 
 def _minimal_yaml_load(text: str) -> Dict[str, Any]:
@@ -850,11 +856,20 @@ def perform_run() -> Outcome:
 
     policy_mode = policy_data.get("mode") if isinstance(policy_data, dict) else None
     policy_max_bump = "patch"
+    policy_include_dev = False
     if isinstance(policy_mode, dict):
         candidate = str(policy_mode.get("max_bump", "patch")).lower()
         if candidate in {"patch", "minor", "major"}:
             policy_max_bump = candidate
+        include_dev_value = policy_mode.get("include_dev")
+        if isinstance(include_dev_value, bool):
+            policy_include_dev = include_dev_value
     notice(f"Policy max bump set to '{policy_max_bump}'")
+    notice(
+        "Dev dependency remediation "
+        + ("enabled" if policy_include_dev else "disabled")
+        + " by policy"
+    )
 
     merge_policy_block = policy_data.get("merge_policy") if isinstance(policy_data, dict) else None
     allow_auto_merge_policy = False
@@ -1002,6 +1017,7 @@ def perform_run() -> Outcome:
     php_requirement = runtime_php_version
     php_requirement_source = "policy" if runtime_php_version else None
     composer_requirements: Dict[str, Any] = {}
+    composer_requirements_dev: Dict[str, Any] = {}
     if composer_json.exists():
         try:
             composer_data = json.loads(composer_json.read_text(encoding="utf-8"))
@@ -1017,6 +1033,9 @@ def perform_run() -> Outcome:
                 require_section = composer_data.get("require") or {}
                 if isinstance(require_section, dict):
                     composer_requirements = require_section
+                require_dev_section = composer_data.get("require-dev") or {}
+                if isinstance(require_dev_section, dict):
+                    composer_requirements_dev = require_dev_section
         except json.JSONDecodeError as exc:
             warning(f"Failed to parse composer.json: {exc}")
 
@@ -1257,7 +1276,9 @@ def perform_run() -> Outcome:
                     )
             return parsed, proc
 
-        results, primary_proc = run_audit([])
+        results, primary_proc = run_audit(
+            remediation_build_audit_args(include_dev=policy_include_dev)
+        )
         advisories.update(results)
 
         vendor_installed = (workspace / "vendor" / "composer" / "installed.json").exists()
@@ -1278,7 +1299,12 @@ def perform_run() -> Outcome:
                 notice(
                     "composer audit returned no advisories; cross-checking with --locked"
                 )
-            locked_results, locked_proc = run_audit(["--locked"])
+            locked_results, locked_proc = run_audit(
+                remediation_build_audit_args(
+                    include_dev=policy_include_dev,
+                    locked=True,
+                )
+            )
             if locked_results:
                 advisories.update(locked_results)
             else:
@@ -1349,16 +1375,40 @@ def perform_run() -> Outcome:
         return choices[-1][1]
 
     def attempt_require_adjustment(
-        package: str,
+        target: Dict[str, str],
         advisory: Dict[str, str],
         current_version: Optional[str],
     ) -> Optional[str]:
+        package = str(target.get("target_package", "") or "").strip().lower()
+        section = str(target.get("section", "") or "").strip().lower()
+        if not package or section not in {"require", "require-dev"}:
+            warning(
+                f"Skipping fallback remediation for {target.get('advisory_package') or package}: target section is ambiguous"
+            )
+            skipped.append(
+                {
+                    "package": target.get("advisory_package") or package,
+                    "advisory_id": advisory["advisory_id"],
+                    "cve": advisory.get("cve") or "",
+                    "advisory_url": advisory.get("advisory_url") or "",
+                    "reported_at": advisory.get("reported_at") or "",
+                    "severity": advisory.get("severity", "unknown"),
+                    "drupal_risk": advisory.get("drupal_risk") or "",
+                    "reason": "ambiguous-target",
+                    "justification": "No confident require/require-dev root target could be inferred",
+                }
+            )
+            return None
         if not current_version:
             warning(
                 f"Cannot adjust requirement for {package}: current version unknown"
             )
             return None
-        existing_constraint = str(composer_requirements.get(package, ""))
+        existing_constraint = (
+            str(composer_requirements.get(package, ""))
+            if section == "require"
+            else str(composer_requirements_dev.get(package, ""))
+        )
         available_versions = fetch_available_versions(package)
         target_version = select_target_version(
             current_version, available_versions, policy_max_bump
@@ -1382,19 +1432,10 @@ def perform_run() -> Outcome:
             )
             return None
         notice(
-            f"Running composer require {package}:{target_version} (previous constraint '{existing_constraint}')"
+            f"Running composer require for {package}:{target_version} in {section} (previous constraint '{existing_constraint}')"
         )
         require_proc = run(
-            [
-                "composer",
-                "require",
-                f"{package}:{target_version}",
-                "--update-with-all-dependencies",
-                "--no-interaction",
-                "--no-progress",
-                "--no-scripts",
-                "--no-plugins",
-            ],
+            remediation_build_require_command(package, target_version, section),
             cwd=workspace,
             capture_output=True,
         )
@@ -1435,13 +1476,14 @@ def perform_run() -> Outcome:
     resolved: List[Dict] = []
     skipped: List[Dict] = []
     initial_vulnerabilities = dict(vulnerabilities)
+    remediation_targets_by_package: Dict[str, List[Dict[str, str]]] = {}
+    warnings_list: List[str] = []
 
     if vulnerabilities and composer_path:
         # T007/T008: compute explicit update targets based on parent mapping
         # Load root sets and reverse dependency graph
         roots_req, roots_dev = load_root_requires(composer_json)
-        root_union: Set[str] = set(roots_req) | set(roots_dev)
-        revdep = build_revdep_graph(composer_lock)
+        revdep, package_sections = remediation_build_revdep_graph(composer_lock)
 
         parent_mode_raw = (os.environ.get("SENTINEL_PARENT_REMEDIATION") or "auto").strip().lower()
         parent_mode = "off" if parent_mode_raw in {"off", "disabled", "0", "false", "no"} else "auto"
@@ -1450,54 +1492,68 @@ def perform_run() -> Outcome:
         mapping_log: List[str] = []
         parent_mappings: List[Dict[str, Any]] = []
         for pkg in sorted(vulnerabilities.keys()):
-            targets = map_to_parent_targets(pkg, root_union, revdep) if parent_mode == "auto" else [pkg]
-            for t in targets:
-                if t:
-                    target_set.add(t)
             if parent_mode == "auto":
-                mapping_log.append(f"{pkg} -> {', '.join(sorted(targets)) if targets else '(none)'}")
-                # T012: capture mapping rationale for downstream summary/contracts
-                nearest = find_nearest_root_parents(pkg, revdep, root_union)
-                # Special-case Drupal heuristic explanation
-                if pkg == "drupal/core" and "drupal/core-recommended" in root_union and targets:
-                    chosen = "drupal/core-recommended"
-                    alternatives = ["drupal/core"]
-                    explanation = "drupal meta-package heuristic: update core-recommended and core"
-                else:
-                    chosen = (sorted(targets)[0] if targets else "")
-                    alternatives = [p for p, d in nearest if p != chosen]
-                    distance = None
-                    for p, d in nearest:
-                        if p == chosen:
-                            distance = d
-                            break
-                    explanation = (
-                        f"nearest root parent at distance {distance}"
-                        if distance is not None
-                        else (
-                            "package is a root requirement" if chosen == pkg else "no root parent found; fallback to leaf"
-                        )
-                    )
-                parent_mappings.append(
-                    {
-                        "vulnerable": pkg,
-                        "chosen_parent": chosen,
-                        "alternatives": alternatives,
-                        "explanation": explanation,
-                    }
+                targets = remediation_resolve_targets(
+                    pkg,
+                    roots_req=roots_req,
+                    roots_dev=roots_dev,
+                    revdep=revdep,
+                    package_sections=package_sections,
+                    include_dev=policy_include_dev,
                 )
+            else:
+                direct_section = "require"
+                if pkg in roots_dev and policy_include_dev:
+                    direct_section = "require-dev"
+                targets = [
+                    {
+                        "advisory_package": pkg,
+                        "target_package": pkg,
+                        "section": direct_section,
+                        "reason": "root-direct",
+                    }
+                ]
+            remediation_targets_by_package[pkg] = targets
+            for target in targets:
+                target_package = target.get("target_package", "")
+                if target_package:
+                    target_set.add(target_package)
+            if parent_mode == "auto":
+                if targets:
+                    rendered_targets = ", ".join(
+                        f"{target['target_package']} [{target['section']}]"
+                        for target in targets
+                    )
+                    mapping_log.append(f"{pkg} -> {rendered_targets}")
+                    parent_mappings.append(
+                        {
+                            "vulnerable": pkg,
+                            "chosen_parent": targets[0]["target_package"],
+                            "alternatives": [
+                                target["target_package"] for target in targets[1:]
+                            ],
+                            "explanation": targets[0]["reason"],
+                        }
+                    )
+                else:
+                    msg = (
+                        f"No safe remediation target inferred for {pkg}; "
+                        "skipping fallback rather than promoting a new root dependency."
+                    )
+                    warning(msg)
+                    warnings_list.append(msg)
+                    mapping_log.append(f"{pkg} -> (none)")
 
         if mapping_log:
             notice("Parent target mapping: " + "; ".join(mapping_log))
 
         packages = sorted(target_set)
         update_attempted = False
-        warnings_list: List[str] = []
         if not packages:
             # T011 safeguard: actionable warning, zero‑exit behavior
             msg = (
-                "No explicit parent targets computed; skipping batch composer update. "
-                "Adjust root requirements or set SENTINEL_PARENT_REMEDIATION=off to fall back to leaf updates."
+                "No explicit remediation targets computed; skipping batch composer update. "
+                "No new root dependencies will be introduced automatically."
             )
             warning(msg)
             warnings_list.append(msg)
@@ -1575,13 +1631,23 @@ def perform_run() -> Outcome:
                 + ", ".join(sorted(unresolved_packages.keys()))
             )
             for package, advisory in unresolved_packages.items():
-                current_version = versions_after.get(package) or versions_before.get(package)
-                updated = attempt_require_adjustment(
-                    package, advisory, current_version
-                )
-                if updated:
-                    notice(
-                        f"Adjusted requirement for {package}; new target version {updated}"
+                remediation_targets = remediation_targets_by_package.get(package) or []
+                fallback_attempted = False
+                for target in remediation_targets:
+                    target_package = target.get("target_package", "")
+                    section = target.get("section", "")
+                    current_version = versions_after.get(target_package) or versions_before.get(target_package)
+                    updated = attempt_require_adjustment(
+                        target, advisory, current_version
+                    )
+                    if updated:
+                        fallback_attempted = True
+                        notice(
+                            f"Adjusted requirement for {target_package} in {section}; new target version {updated}"
+                        )
+                if not fallback_attempted and not remediation_targets:
+                    warning(
+                        f"Skipping fallback remediation for {package}: no section-aware root target available"
                     )
             versions_after = load_lock_versions(composer_lock)
             remaining = collect_audit_results()
@@ -1600,11 +1666,15 @@ def perform_run() -> Outcome:
         if package not in remaining:
             initial_version = versions_before.get(package, "")
             updated_version = versions_after.get(package, "")
+            remediation_targets = remediation_targets_by_package.get(package) or []
+            primary_target = remediation_targets[0] if remediation_targets else {}
             resolved.append(
                 {
                     "package": package,
                     "current_version": initial_version,
                     "target_version": updated_version,
+                    "target_package": primary_target.get("target_package", package),
+                    "section": primary_target.get("section", "require"),
                     "advisory_id": entry["advisory_id"],
                     "cve": entry.get("cve") or "",
                     "advisory_url": entry.get("advisory_url") or "",
