@@ -2,6 +2,15 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [2.2.0] - 2026-03-10
+### Changed
+- Hardened Composer installer and yq binary downloads with signature and checksum verification.
+- Added GitHub API URL validation with HTTPS enforcement, IP address blocking, and host allowlisting.
+- Escaped workflow command messages to prevent delimiter injection via `%25`, `%0D`, `%0A` encoding.
+- Switched transient request and signal files to randomised temporary-file patterns.
+- Upgraded GITHUB_OUTPUT writes to multiline-safe heredoc delimiters.
+- Extracted shared security helpers into `src/security.py`.
+
 ## [2.1.2] - 2025-12-12
 ### Fixed
 - Corrected auto-merge logic to strictly respect `branch_prefix` configuration, preventing unrelated PRs from being merged.
