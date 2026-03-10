@@ -1668,12 +1668,15 @@ def perform_run() -> Outcome:
             updated_version = versions_after.get(package, "")
             remediation_targets = remediation_targets_by_package.get(package) or []
             primary_target = remediation_targets[0] if remediation_targets else {}
+            target_pkg_name = primary_target.get("target_package", package)
             resolved.append(
                 {
                     "package": package,
                     "current_version": initial_version,
                     "target_version": updated_version,
-                    "target_package": primary_target.get("target_package", package),
+                    "target_package": target_pkg_name,
+                    "target_from_version": versions_before.get(target_pkg_name, ""),
+                    "target_to_version": versions_after.get(target_pkg_name, ""),
                     "section": primary_target.get("section", "require"),
                     "advisory_id": entry["advisory_id"],
                     "cve": entry.get("cve") or "",

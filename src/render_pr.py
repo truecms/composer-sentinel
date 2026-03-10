@@ -623,11 +623,17 @@ def build_pr_tables(
             continue
         pkg = str(item.get("target_package", "") or item.get("package", "") or "").strip()
         section = str(item.get("section", "") or "require").strip()
-        to_version = str(item.get("to_version", "") or "").strip()
+        # Use target-specific versions when the remediation target differs
+        # from the advisory package to avoid showing mismatched transitions.
+        to_version = (
+            str(item.get("target_to_version", "") or "").strip()
+            or str(item.get("to_version", "") or "").strip()
+        )
         if not pkg or not to_version:
             continue
         from_version = (
-            str(item.get("from_version", "") or "").strip()
+            str(item.get("target_from_version", "") or "").strip()
+            or str(item.get("from_version", "") or "").strip()
             or str(item.get("current_version", "") or "").strip()
         )
         parent_rows.append([format_package(pkg), section, (from_version or "—"), to_version])

@@ -742,6 +742,8 @@ for advisory in composer_audit.get("advisories", []):
             "package": package,
             "from_version": from_version,
             "to_version": to_version,
+            "target_from_version": advisory.get("target_from_version", "") or from_version,
+            "target_to_version": advisory.get("target_to_version", "") or to_version,
             "advisories": [advisory_id] if advisory_id else [],
             "severity": severity,
             "packagist": packagist_meta if isinstance(packagist_meta, dict) else {},
