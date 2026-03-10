@@ -35,3 +35,8 @@ def test_dependency_release_notes_table_in_pr_body(tmp_path):
     assert dependency_updates, "Expected dependency metadata in payload"
     first_update = dependency_updates[0]
     assert first_update.get("packagist", {}).get("changelog") == "https://symfony.com/releases/6.3"
+    assert first_update.get("target_package") == "symfony/http-foundation"
+    assert first_update.get("section") == "require"
+
+    pr_body_section = payload.get("pr_body_section", "")
+    assert "### Remediation Target Changes" in pr_body_section
