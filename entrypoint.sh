@@ -210,24 +210,16 @@ def _minimal_yaml_load(text: str) -> Dict[str, Any]:
     return root
 
 
+def _escape_workflow_cmd(value: str) -> str:
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def notice(message: str) -> None:
-    escaped = (
-        str(message)
-        .replace("%", "%25")
-        .replace("\r", "%0D")
-        .replace("\n", "%0A")
-    )
-    print(f"::notice::{escaped}", file=sys.stderr, flush=True)
+    print(f"::notice::{_escape_workflow_cmd(message)}", file=sys.stderr, flush=True)
 
 
 def warning(message: str) -> None:
-    escaped = (
-        str(message)
-        .replace("%", "%25")
-        .replace("\r", "%0D")
-        .replace("\n", "%0A")
-    )
-    print(f"::warning::{escaped}", file=sys.stderr, flush=True)
+    print(f"::warning::{_escape_workflow_cmd(message)}", file=sys.stderr, flush=True)
 
 
 def run(cmd: List[str], *, cwd: Path, check: bool = False, capture_output: bool = False) -> subprocess.CompletedProcess:
