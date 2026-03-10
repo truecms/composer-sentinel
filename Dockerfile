@@ -53,6 +53,7 @@ RUN curl -sS https://getcomposer.org/installer \
 
 RUN pip install --no-cache-dir pyyaml
 
+# Must match yq_linux_amd64 for v${YQ_VERSION} — update when bumping YQ_VERSION.
 ARG YQ_SHA256="a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7"
 RUN curl -sSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
     -o /usr/local/bin/yq \

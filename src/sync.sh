@@ -73,6 +73,7 @@ if [[ "${OUTPUT_FORMAT}" != "json" ]]; then
 fi
 
 python3 - "${REQUEST}" <<'PY'
+import base64
 import json
 import os
 import re
@@ -81,13 +82,10 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-ALLOWED_TOKEN_ENV_PATTERN = re.compile(
-    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
-)
-
-
-def _is_allowed_token_env(name: str) -> bool:
-    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
+ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
+SRC_DIR = ROOT_DIR / "src"
+sys.path.insert(0, str(SRC_DIR))
+from security import is_allowed_token_env as _is_allowed_token_env, is_valid_repo, build_auth_header  # type: ignore
 
 
 if len(sys.argv) < 2:
@@ -105,8 +103,7 @@ repo = payload.get("repo") or os.environ.get("GITHUB_REPOSITORY", "")
 if not repo:
     print("::error::GITHUB_REPOSITORY is required", file=sys.stderr)
     sys.exit(64)
-_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
-if not _REPO_RE.match(repo):
+if not is_valid_repo(repo):
     print(f"::error::Invalid repository format: {repo!r}", file=sys.stderr)
     sys.exit(64)
 
@@ -298,9 +295,7 @@ if not token_value:
     sys.exit(68)
 
 # Push updated base branch — pass token via http.extraheader to avoid URL leakage
-import base64 as _b64
-_auth_value = _b64.b64encode(f"x-access-token:{token_value}".encode()).decode()
-_auth_header = f"AUTHORIZATION: basic {_auth_value}"
+_auth_header = build_auth_header(token_value)
 run(
     [
         "git",
