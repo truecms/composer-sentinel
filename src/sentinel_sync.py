@@ -81,6 +81,12 @@ def resolve_branches(policy: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def write_github_output(production: str, base: str) -> None:
+    def write_output_block(handle, key: str, value: str) -> None:
+        delimiter = "__SENTINEL_OUTPUT__"
+        while delimiter in value:
+            delimiter += "_X"
+        handle.write(f"{key}<<{delimiter}\n{value}\n{delimiter}\n")
+
     output_path = os.environ.get("GITHUB_OUTPUT")
     production = _sanitize_output_value(production)
     base = _sanitize_output_value(base)
@@ -90,8 +96,8 @@ def write_github_output(production: str, base: str) -> None:
         return
 
     with open(output_path, "a", encoding="utf-8") as handle:
-        handle.write(f"production={production}\n")
-        handle.write(f"base={base}\n")
+        write_output_block(handle, "production", production)
+        write_output_block(handle, "base", base)
 
 
 def main(argv: list[str]) -> int:
