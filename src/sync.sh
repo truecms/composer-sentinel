@@ -134,13 +134,31 @@ def run(cmd, *, check=False, capture_output=False):
     )
 
 def notice(msg: str) -> None:
-    print(f"::notice::{msg}", file=sys.stderr, flush=True)
+    escaped = (
+        str(msg)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::notice::{escaped}", file=sys.stderr, flush=True)
 
 def warning(msg: str) -> None:
-    print(f"::warning::{msg}", file=sys.stderr, flush=True)
+    escaped = (
+        str(msg)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::warning::{escaped}", file=sys.stderr, flush=True)
 
 def error(msg: str) -> None:
-    print(f"::error::{msg}", file=sys.stderr, flush=True)
+    escaped = (
+        str(msg)
+        .replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+    )
+    print(f"::error::{escaped}", file=sys.stderr, flush=True)
 
 if pr_base == production_branch:
     notice("pr.base equals production.branch; nothing to sync")
