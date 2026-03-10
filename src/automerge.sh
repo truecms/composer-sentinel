@@ -87,6 +87,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
+SRC_DIR = ROOT_DIR / "src"
+sys.path.insert(0, str(SRC_DIR))
+from security import is_allowed_token_env as _is_allowed_token_env, is_valid_repo  # type: ignore
+
 SUCCESS_CHECK_CONCLUSIONS = {"success", "neutral", "skipped"}
 SUCCESS_STATUS_STATES = {"success"}
 SIMULATION_PENDING = "pending"
@@ -477,15 +482,6 @@ class GitHubAPI:
         return data or {}
 
 
-ALLOWED_TOKEN_ENV_PATTERN = re.compile(
-    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
-)
-
-
-def _is_allowed_token_env(name: str) -> bool:
-    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
-
-
 def select_token(payload: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
     git_actor = payload.get("git_actor") if isinstance(payload, dict) else None
     preferred_secret = None
@@ -672,8 +668,7 @@ simulate = sys.argv[2]
 
 payload = read_payload(request_path)
 repo = payload.get("repo", "unknown/repo")
-_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
-if not _REPO_RE.match(repo):
+if not is_valid_repo(repo):
     log("error", f"Invalid repository format: {repo!r}")
     sys.exit(64)
 run_id = str(payload.get("run_id", "0"))

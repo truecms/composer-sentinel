@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+from security import sanitize_output_value as _sanitize_output_value  # type: ignore
+
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
 
@@ -76,11 +78,6 @@ def resolve_branches(policy: Dict[str, Any]) -> Tuple[str, str]:
             base_branch = candidate.strip()
 
     return production_branch, base_branch
-
-
-def _sanitize_output_value(value: str) -> str:
-    """Strip characters that could break GITHUB_OUTPUT delimiters."""
-    return value.replace("\n", "").replace("\r", "")
 
 
 def write_github_output(production: str, base: str) -> None:
