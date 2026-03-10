@@ -88,6 +88,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+SRC_DIR = Path(os.environ.get("SENTINEL_SRC_DIR", Path(__file__).parent if "__file__" in dir() else "."))
+sys.path.insert(0, str(SRC_DIR))
+from security import is_allowed_token_env as _is_allowed_token_env  # type: ignore
+
 if len(sys.argv) < 2:
     print("::error::Missing request path for sentinel", file=sys.stderr)
     sys.exit(64)
@@ -121,15 +125,6 @@ runtime_info["parent_remediation_mode"] = parent_remediation_mode
 
 raw_actor = payload.get("git_actor")
 git_actor_payload: Dict[str, Any] = raw_actor if isinstance(raw_actor, dict) else {}
-
-
-ALLOWED_TOKEN_ENV_PATTERN = re.compile(
-    r"^(GITHUB_TOKEN|COMPOSER_SENTINEL_TOKEN|SENTINEL_[A-Z_]+_TOKEN)$"
-)
-
-
-def _is_allowed_token_env(name: str) -> bool:
-    return bool(ALLOWED_TOKEN_ENV_PATTERN.match(name))
 
 
 def resolve_pr_token(actor_block: Dict[str, Any]) -> Optional[str]:
