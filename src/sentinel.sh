@@ -87,6 +87,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+SRC_DIR = Path(os.environ.get("SENTINEL_SRC_DIR", Path(__file__).parent if "__file__" in dir() else "."))
+sys.path.insert(0, str(SRC_DIR))
+from security import is_allowed_token_env as _is_allowed_token_env  # type: ignore
+
 if len(sys.argv) < 2:
     print("::error::Missing request path for sentinel", file=sys.stderr)
     sys.exit(64)
@@ -125,9 +129,16 @@ git_actor_payload: Dict[str, Any] = raw_actor if isinstance(raw_actor, dict) els
 def resolve_pr_token(actor_block: Dict[str, Any]) -> Optional[str]:
     secret_name = actor_block.get("token_secret") if isinstance(actor_block, dict) else None
     if isinstance(secret_name, str) and secret_name.strip():
-        candidate = os.environ.get(secret_name.strip())
-        if candidate:
-            return candidate
+        clean = secret_name.strip()
+        if not _is_allowed_token_env(clean):
+            print(
+                f"::warning::token_secret '{clean}' is not in the allowed pattern; ignoring",
+                file=sys.stderr,
+            )
+        else:
+            candidate = os.environ.get(clean)
+            if candidate:
+                return candidate
     fallback = os.environ.get("GITHUB_TOKEN")
     if fallback:
         return fallback
@@ -509,6 +520,9 @@ def list_php_alternatives() -> list[str]:
 
 
 def install_php_runtime(version: str) -> bool:
+    if not re.fullmatch(r"[\d.]+", version.strip()):
+        print(f"::warning::Rejected invalid PHP version string: {version!r}", file=sys.stderr)
+        return False
     match = re.search(r"(\d+)\.(\d+)", version)
     if not match:
         return False
