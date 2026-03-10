@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+export SENTINEL_SRC_DIR="${SCRIPT_DIR}"
+
 usage() {
   cat <<'USAGE' >&2
 Usage: automerge --request <path> [--output json] [--simulate <pending|blocked>]
@@ -87,8 +90,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
-SRC_DIR = ROOT_DIR / "src"
+SRC_DIR = Path(os.environ.get("SENTINEL_SRC_DIR", Path(__file__).parent if "__file__" in dir() else "."))
 sys.path.insert(0, str(SRC_DIR))
 from security import is_allowed_token_env as _is_allowed_token_env, is_valid_repo  # type: ignore
 
