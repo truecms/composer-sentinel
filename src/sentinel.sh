@@ -705,6 +705,8 @@ resolved_entries = []
 dependency_updates = []
 for advisory in composer_audit.get("advisories", []):
     package = advisory.get("package", "")
+    target_package = advisory.get("target_package", "") or package
+    section = advisory.get("section", "") or "require"
     advisory_id = advisory.get("advisory_id", "")
     from_version = advisory.get("current_version", "")
     to_version = advisory.get("target_version", "")
@@ -722,6 +724,8 @@ for advisory in composer_audit.get("advisories", []):
             "reported_at": advisory.get("reported_at", ""),
             "drupal_risk": advisory.get("drupal_risk", ""),
             "rationale": "Updated via Composer Sentinel",
+            "target_package": target_package,
+            "section": section,
         }
     )
 
@@ -739,10 +743,14 @@ for advisory in composer_audit.get("advisories", []):
             "package": package,
             "from_version": from_version,
             "to_version": to_version,
+            "target_from_version": advisory.get("target_from_version", "") or from_version,
+            "target_to_version": advisory.get("target_to_version", "") or to_version,
             "advisories": [advisory_id] if advisory_id else [],
             "severity": severity,
             "packagist": packagist_meta if isinstance(packagist_meta, dict) else {},
             "packagist_url": packagist_url,
+            "target_package": target_package,
+            "section": section,
         }
     )
 
@@ -750,14 +758,17 @@ for advisory in composer_audit.get("advisories", []):
 dependency_updates.sort(
     key=lambda d: (
         (d.get("package") or "").lower(),
+        (d.get("target_package") or "").lower(),
         (d.get("to_version") or "").lower(),
     )
 )
-title_entries = [
-    f"{item['package']} -> {item['to_version']}"
-    for item in dependency_updates
-    if item.get("package") and item.get("to_version")
-]
+title_entries = []
+for item in dependency_updates:
+    if not item.get("package") or not item.get("to_version"):
+        continue
+    entry = f"{item['package']} -> {item['to_version']}"
+    if entry not in title_entries:
+        title_entries.append(entry)
 if title_entries:
     pr_title = "sec: " + ", ".join(title_entries)
 else:

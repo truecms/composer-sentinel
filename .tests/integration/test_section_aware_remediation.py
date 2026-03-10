@@ -1,0 +1,313 @@
+import json
+import os
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ENTRYPOINT = ROOT / "entrypoint.sh"
+
+
+def _load_result_payload(stdout: str) -> dict:
+    start = stdout.find("{")
+    assert start >= 0, stdout
+    return json.loads(stdout[start:])
+
+
+def _write_fake_runtime(bin_dir: Path) -> None:
+    update_alternatives = bin_dir / "update-alternatives"
+    update_alternatives.write_text(
+        """#!/usr/bin/env bash
+if [[ "$1" == "--list" && "$2" == "php" ]]; then
+  echo "/usr/bin/php"
+  exit 0
+fi
+if [[ "$1" == "--set" && "$2" == "php" ]]; then
+  exit 0
+fi
+exit 0
+""",
+        encoding="utf-8",
+    )
+    update_alternatives.chmod(0o755)
+
+    php = bin_dir / "php"
+    php.write_text(
+        """#!/usr/bin/env bash
+echo "PHP 8.3.30 (cli)"
+""",
+        encoding="utf-8",
+    )
+    php.chmod(0o755)
+
+
+def _write_fake_composer(bin_dir: Path) -> None:
+    composer = bin_dir / "composer"
+    composer.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+cwd = Path.cwd()
+args = sys.argv[1:]
+log_path = Path(os.environ["FAKE_COMPOSER_LOG"])
+state_path = Path(os.environ["FAKE_COMPOSER_STATE"])
+composer_json_path = cwd / "composer.json"
+composer_lock_path = cwd / "composer.lock"
+
+state = json.loads(state_path.read_text(encoding="utf-8"))
+log = json.loads(log_path.read_text(encoding="utf-8"))
+log.append(args)
+log_path.write_text(json.dumps(log), encoding="utf-8")
+
+if args == ["--version"]:
+    print("Composer version 2.8.0")
+    sys.exit(0)
+
+if args[:2] == ["show", "drupal/core-dev"]:
+    print(json.dumps({"versions": ["10.5.9", "10.5.10"]}))
+    sys.exit(0)
+
+if args[:2] == ["show", "vendor/runtime-root"]:
+    print(json.dumps({"versions": ["1.2.3", "1.2.4"]}))
+    sys.exit(0)
+
+if args and args[0] == "audit":
+    include_dev = "--no-dev" not in args
+    lock = json.loads(composer_lock_path.read_text(encoding="utf-8"))
+    versions = {}
+    for section in ("packages", "packages-dev"):
+        for pkg in lock.get(section, []) or []:
+            if pkg.get("name"):
+                versions[pkg["name"]] = str(pkg.get("version", "")).lstrip("v")
+
+    advisories = {"advisories": {}}
+    if versions.get("vendor/runtime-root") != "1.2.4":
+        advisories["advisories"]["vendor/runtime-root"] = [
+            {
+                "advisoryId": "GHSA-runtime-0001",
+                "severity": "high",
+                "title": "Runtime advisory",
+                "patchedVersions": ">=1.2.4",
+                "cve": "CVE-2026-1111",
+                "link": "https://example.com/runtime",
+                "reportedAt": "2026-02-01T00:00:00Z",
+            }
+        ]
+    if include_dev and versions.get("phpunit/phpunit") != "9.6.34":
+        advisories["advisories"]["phpunit/phpunit"] = [
+            {
+                "advisoryId": "GHSA-dev-0001",
+                "severity": "high",
+                "title": "PHPUnit advisory",
+                "patchedVersions": ">=9.6.34",
+                "cve": "CVE-2026-2222",
+                "link": "https://example.com/phpunit",
+                "reportedAt": "2026-02-02T00:00:00Z",
+            }
+        ]
+    print(json.dumps(advisories))
+    sys.exit(1 if advisories["advisories"] else 0)
+
+if args and args[0] == "update":
+    lock = json.loads(composer_lock_path.read_text(encoding="utf-8"))
+    requested = {arg for arg in args[1:] if "/" in arg}
+    for section in ("packages", "packages-dev"):
+        for pkg in lock.get(section, []) or []:
+            if pkg.get("name") == "vendor/runtime-root" and "vendor/runtime-root" in requested:
+                pkg["version"] = "1.2.4"
+            if pkg.get("name") == "phpunit/phpunit" and "drupal/core-dev" in requested:
+                pkg["version"] = "9.6.34"
+    composer_lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    print("Updated")
+    sys.exit(0)
+
+if args and args[0] == "require":
+    state["require_calls"] += 1
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    package_arg = next((arg for arg in args if ":" in arg), "")
+    package = package_arg.split(":", 1)[0]
+    data = json.loads(composer_json_path.read_text(encoding="utf-8"))
+    section = "require-dev" if "--dev" in args else "require"
+    data.setdefault(section, {})[package] = package_arg.split(":", 1)[1]
+    composer_json_path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    print("Required")
+    sys.exit(0)
+
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    composer.chmod(0o755)
+
+
+def _write_workspace(tmp_path: Path, include_dev: bool) -> Path:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    subprocess.run(["git", "init"], cwd=workspace, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "checkout", "-b", "main"], cwd=workspace, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=workspace, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=workspace, check=True, capture_output=True, text=True)
+    policy = workspace / ".github" / "composer-sentinel-settings.yml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(
+        f"""
+mode:
+  strategy: require
+  max_bump: patch
+  include_dev: {"true" if include_dev else "false"}
+  min_severity: high
+  abandoned: report
+pr:
+  base: main
+""".strip(),
+        encoding="utf-8",
+    )
+    (workspace / "composer.json").write_text(
+        json.dumps(
+            {
+                "name": "example/project",
+                "require": {
+                    "php": "^8.3",
+                    "vendor/runtime-root": "^1.2",
+                },
+                "require-dev": {
+                    "behat/behat": "^3.0",
+                    "drupal/core-dev": "^10.5",
+                },
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    (workspace / "composer.lock").write_text(
+        json.dumps(
+            {
+                "packages": [
+                    {"name": "vendor/runtime-root", "version": "1.2.3", "require": {}},
+                ],
+                "packages-dev": [
+                    {
+                        "name": "behat/behat",
+                        "version": "3.0.0",
+                        "require": {},
+                        "require-dev": {"phpunit/phpunit": "^9.6"},
+                    },
+                    {
+                        "name": "drupal/core-dev",
+                        "version": "10.5.9",
+                        "require": {"phpunit/phpunit": "^9.6.13"},
+                    },
+                    {
+                        "name": "phpunit/phpunit",
+                        "version": "9.6.31",
+                        "require": {},
+                    },
+                ],
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=workspace, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "commit", "-m", "Initial fixture"], cwd=workspace, check=True, capture_output=True, text=True)
+
+    remote = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True, text=True)
+    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=workspace, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=workspace, check=True, capture_output=True, text=True)
+    return workspace
+
+
+def test_include_dev_false_skips_dev_advisories(tmp_path):
+    workspace = _write_workspace(tmp_path, include_dev=False)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_fake_runtime(bin_dir)
+    _write_fake_composer(bin_dir)
+
+    log_path = tmp_path / "composer-log.json"
+    state_path = tmp_path / "composer-state.json"
+    log_path.write_text("[]", encoding="utf-8")
+    state_path.write_text(json.dumps({"require_calls": 0}), encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "GITHUB_WORKSPACE": str(workspace),
+        "GITHUB_REPOSITORY": "truecms/example",
+        "GITHUB_RUN_ID": "2001",
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "FAKE_COMPOSER_LOG": str(log_path),
+        "FAKE_COMPOSER_STATE": str(state_path),
+        "SENTINEL_SKIP_RUNTIME_INSTALL": "1",
+    }
+
+    result = subprocess.run(
+        [str(ENTRYPOINT), "sentinel"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = _load_result_payload(result.stdout)
+    assert [entry["package"] for entry in payload["summary"]["resolved"]] == ["vendor/runtime-root"]
+    assert "phpunit/phpunit" not in json.dumps(payload)
+
+
+def test_include_dev_true_updates_runtime_and_dev_without_promoting_phpunit_to_require(tmp_path):
+    workspace = _write_workspace(tmp_path, include_dev=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_fake_runtime(bin_dir)
+    _write_fake_composer(bin_dir)
+
+    log_path = tmp_path / "composer-log.json"
+    state_path = tmp_path / "composer-state.json"
+    log_path.write_text("[]", encoding="utf-8")
+    state_path.write_text(json.dumps({"require_calls": 0}), encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "GITHUB_WORKSPACE": str(workspace),
+        "GITHUB_REPOSITORY": "truecms/example",
+        "GITHUB_RUN_ID": "2002",
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "FAKE_COMPOSER_LOG": str(log_path),
+        "FAKE_COMPOSER_STATE": str(state_path),
+        "SENTINEL_SKIP_RUNTIME_INSTALL": "1",
+    }
+
+    result = subprocess.run(
+        [str(ENTRYPOINT), "sentinel"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = _load_result_payload(result.stdout)
+    resolved_packages = [entry["package"] for entry in payload["summary"]["resolved"]]
+    assert resolved_packages == ["phpunit/phpunit", "vendor/runtime-root"]
+
+    updates = payload.get("dependency_updates", [])
+    assert any(
+        item.get("package") == "phpunit/phpunit"
+        and item.get("target_package") == "drupal/core-dev"
+        and item.get("section") == "require-dev"
+        for item in updates
+    ), updates
+
+    composer_json = json.loads((workspace / "composer.json").read_text(encoding="utf-8"))
+    assert "phpunit/phpunit" not in composer_json.get("require", {})
+
+    composer_log = json.loads(log_path.read_text(encoding="utf-8"))
+    assert any(entry[:2] == ["update", "--with-all-dependencies"] for entry in composer_log), composer_log
+    assert not any(entry and entry[0] == "require" for entry in composer_log), composer_log

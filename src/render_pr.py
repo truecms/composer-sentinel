@@ -673,17 +673,24 @@ def build_pr_tables(
     for item in dependency_updates:
         if not isinstance(item, dict):
             continue
-        pkg = str(item.get("package", "") or "").strip()
-        to_version = str(item.get("to_version", "") or "").strip()
+        pkg = str(item.get("target_package", "") or item.get("package", "") or "").strip()
+        section = str(item.get("section", "") or "require").strip()
+        # Use target-specific versions when the remediation target differs
+        # from the advisory package to avoid showing mismatched transitions.
+        to_version = (
+            str(item.get("target_to_version", "") or "").strip()
+            or str(item.get("to_version", "") or "").strip()
+        )
         if not pkg or not to_version:
             continue
         from_version = (
-            str(item.get("from_version", "") or "").strip()
+            str(item.get("target_from_version", "") or "").strip()
+            or str(item.get("from_version", "") or "").strip()
             or str(item.get("current_version", "") or "").strip()
         )
-        parent_rows.append([format_package(pkg), (from_version or "—"), to_version])
+        parent_rows.append([format_package(pkg), section, (from_version or "—"), to_version])
     # Deterministic ordering by package then target version
-    parent_rows.sort(key=lambda r: (r[0], r[2]))
+    parent_rows.sort(key=lambda r: (r[0], r[1], r[3]))
 
     tables: Dict[str, str] = {
         "resolved": _render_table(
@@ -698,7 +705,7 @@ def build_pr_tables(
             resolved_rows,
         ),
         # Parent version changes (only when dependency_updates present)
-        "parent_changes": _render_table(["Parent", "From", "To"], parent_rows),
+        "parent_changes": _render_table(["Target", "Section", "From", "To"], parent_rows),
         # Provide a lightweight textual line that can be rendered near the top
         # of the run section. Kept separate from tables to avoid large diffs.
         "residuals_summary": residual_summary,
@@ -759,7 +766,7 @@ def render_run_section(
 
     parent_changes = tables.get("parent_changes", "")
     if parent_changes:
-        lines.extend(["", "### Parent Version Changes", parent_changes, ""]) 
+        lines.extend(["", "### Remediation Target Changes", parent_changes, ""]) 
 
     skipped_section = tables.get("skipped", "")
     if skipped_section:
