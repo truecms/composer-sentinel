@@ -76,8 +76,12 @@ def test_build_pr_tables_uses_target_package_and_section_for_remediation_changes
                 "package": "phpunit/phpunit",
                 "target_package": "drupal/core-dev",
                 "section": "require-dev",
-                "from_version": "10.5.9",
-                "to_version": "10.5.10",
+                # Advisory package versions (phpunit/phpunit).
+                "from_version": "9.6.31",
+                "to_version": "9.6.34",
+                # Target package versions (drupal/core-dev).
+                "target_from_version": "10.5.9",
+                "target_to_version": "10.5.10",
                 "packagist_url": "https://packagist.org/packages/phpunit/phpunit",
             }
         ],
@@ -86,6 +90,11 @@ def test_build_pr_tables_uses_target_package_and_section_for_remediation_changes
     assert "drupal/core-dev" in tables["parent_changes"]
     assert "require-dev" in tables["parent_changes"]
     assert "phpunit/phpunit |" not in tables["parent_changes"]
+    # Target package versions should be displayed, not advisory package versions.
+    assert "10.5.9" in tables["parent_changes"]
+    assert "10.5.10" in tables["parent_changes"]
+    assert "9.6.31" not in tables["parent_changes"]
+    assert "9.6.34" not in tables["parent_changes"]
 
     section = render_pr.render_run_section(
         run_id="999",
