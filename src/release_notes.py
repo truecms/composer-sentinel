@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
+import urllib.parse
 
 
 @dataclass
@@ -18,16 +19,27 @@ class ReleaseNotes:
 def _github_release_url(repo_url: str, to_version: str) -> Optional[str]:
     if not repo_url:
         return None
-    if repo_url.endswith(".git"):
-        repo_url = repo_url[:-4]
+
+    repo_path: Optional[str]
     if repo_url.startswith("git@github.com:"):
-        repo_url = repo_url.replace("git@github.com:", "https://github.com/")
-    if not repo_url.startswith("https://github.com/"):
+        repo_path = repo_url.removeprefix("git@github.com:")
+    else:
+        parsed = urllib.parse.urlparse(repo_url)
+        if parsed.scheme != "https" or parsed.hostname != "github.com":
+            return None
+        repo_path = parsed.path.lstrip("/")
+
+    repo_path = repo_path.rstrip("/")
+    if repo_path.endswith(".git"):
+        repo_path = repo_path[:-4]
+    if not repo_path:
         return None
+
     tag = to_version
     if not tag.startswith("v"):
         tag = f"v{tag}"
-    return f"{repo_url}/releases/tag/{tag}"
+    encoded_tag = urllib.parse.quote(tag, safe="")
+    return f"https://github.com/{repo_path}/releases/tag/{encoded_tag}"
 
 
 def resolve_release_notes(
