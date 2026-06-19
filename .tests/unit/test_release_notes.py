@@ -72,3 +72,40 @@ def test_resolve_release_notes_rejects_github_impostor_hostname():
 
     assert result.url == ""
     assert result.source == "packagist"
+
+
+def test_resolve_release_notes_rejects_malformed_github_source_url():
+    metadata = {
+        "source": {"url": "https://github.com[.]evil/symfony/http-foundation"},
+    }
+
+    result = release_notes.resolve_release_notes(
+        package="symfony/http-foundation",
+        from_version="6.3.0",
+        to_version="6.3.4",
+        metadata=metadata,
+    )
+
+    assert result.url == ""
+    assert result.source == "packagist"
+
+
+def test_resolve_release_notes_rejects_malformed_github_repo_paths():
+    malformed_urls = [
+        "https://github.com/symfony/../http-foundation",
+        "https://github.com/symfony/http-foundation/security",
+        "https://github.com/symfony//http-foundation",
+        "https://github.com/symfony/http\\foundation",
+        "git@github.com:symfony/../http-foundation.git",
+    ]
+
+    for url in malformed_urls:
+        result = release_notes.resolve_release_notes(
+            package="symfony/http-foundation",
+            from_version="6.3.0",
+            to_version="6.3.4",
+            metadata={"source": {"url": url}},
+        )
+
+        assert result.url == ""
+        assert result.source == "packagist"
