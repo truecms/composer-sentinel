@@ -24,8 +24,12 @@ def _github_release_url(repo_url: str, to_version: str) -> Optional[str]:
     if repo_url.startswith("git@github.com:"):
         repo_path = repo_url.removeprefix("git@github.com:")
     else:
-        parsed = urllib.parse.urlparse(repo_url)
-        if parsed.scheme != "https" or parsed.hostname != "github.com":
+        try:
+            parsed = urllib.parse.urlparse(repo_url)
+            hostname = parsed.hostname
+        except ValueError:
+            return None
+        if parsed.scheme != "https" or hostname != "github.com":
             return None
         repo_path = parsed.path.lstrip("/")
 
@@ -33,6 +37,14 @@ def _github_release_url(repo_url: str, to_version: str) -> Optional[str]:
     if repo_path.endswith(".git"):
         repo_path = repo_path[:-4]
     if not repo_path:
+        return None
+
+    parts = repo_path.split("/")
+    allowed_chars = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+    if len(parts) != 2 or any(
+        not part or part in (".", "..") or not set(part).issubset(allowed_chars)
+        for part in parts
+    ):
         return None
 
     tag = to_version
