@@ -132,7 +132,17 @@ def parse_constraint(constraint: Any) -> Optional[List[List[Predicate]]]:
             return None
         hyphen = re.match(r"^(\S+)\s+-\s+(\S+)$", group_text)
         if hyphen:
-            group_text = f">={hyphen.group(1)},<={hyphen.group(2)}"
+            lower, upper = hyphen.group(1), hyphen.group(2)
+            upper_match = re.match(r"^[vV]?(\d+(?:\.\d+){0,3})$", upper)
+            upper_parts = upper_match.group(1).split(".") if upper_match else []
+            if upper_parts and len(upper_parts) < 3:
+                # Composer treats a partial upper bound as the whole series:
+                # "1.0 - 1.5" means <1.6.0 and "1.0 - 1" means <2.0.0.
+                bumped = [int(part) for part in upper_parts]
+                bumped[-1] += 1
+                group_text = f">={lower},<{'.'.join(str(n) for n in bumped)}"
+            else:
+                group_text = f">={lower},<={upper}"
         group_text = re.sub(r"(>=|<=|!=|==|<>|>|<|=|\^|~)\s+", r"\1", group_text)
         predicates: List[Predicate] = []
         for token in re.split(r"[,\s]+", group_text):

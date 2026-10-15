@@ -116,3 +116,23 @@ def test_parse_constraint_supports_common_composer_syntax():
     spaced = remediation.parse_constraint(">= 1.0 < 1.4 || >=2.0,<2.1")
     assert remediation.constraint_matches(v("2.0.5"), spaced)
     assert not remediation.constraint_matches(v("1.4.0"), spaced)
+
+
+def test_parse_constraint_expands_partial_hyphen_upper_bounds():
+    v = remediation.parse_version
+    minor = remediation.parse_constraint("1.0 - 1.5")
+    assert remediation.constraint_matches(v("1.5.9"), minor)
+    assert not remediation.constraint_matches(v("1.6.0"), minor)
+    major = remediation.parse_constraint("1.0 - 1")
+    assert remediation.constraint_matches(v("1.9.9"), major)
+    assert not remediation.constraint_matches(v("2.0.0"), major)
+    full = remediation.parse_constraint("1.0 - 1.5.0")
+    assert remediation.constraint_matches(v("1.5.0"), full)
+    assert not remediation.constraint_matches(v("1.5.1"), full)
+    # An advisory affecting the whole 1.5 series must not pick 1.5.x.
+    assert (
+        remediation.select_target_version(
+            "1.5.0", ["1.5.1", "1.5.2", "1.6.0"], "minor", affected=["1.0 - 1.5"]
+        )
+        == "1.6.0"
+    )
