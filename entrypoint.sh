@@ -78,7 +78,7 @@ from security import (  # type: ignore
     build_auth_header,
 )
 from render_pr import GitHubClient, GitHubError  # type: ignore
-from composer_audit import parse_abandoned, parse_audit
+from composer_audit import parse_abandoned, parse_audit, parse_severities
 import policy as sentinel_policy  # type: ignore
 from remediation import (  # type: ignore
     build_audit_args as remediation_build_audit_args,
@@ -912,6 +912,8 @@ def perform_run() -> Outcome:
 
     renovate_signals: Dict[str, Any] = {}
     abandoned_packages: Dict[str, str] = {}
+    audit_severities: Dict[str, List[str]] = {}
+    excluded_guard_warnings: List[str] = []
     policy_skipped: List[Dict[str, Any]] = []
 
     def build_extras() -> Dict[str, Any]:
@@ -921,6 +923,7 @@ def perform_run() -> Outcome:
             "pr_settings": policy_pr_settings,
             "unknown_severity_policy": unknown_severity_settings,
             "abandoned": {"mode": policy_abandoned_mode, "packages": abandoned_packages},
+            "warnings": list(excluded_guard_warnings),
         }
 
     input_branch = (
@@ -1325,6 +1328,9 @@ def perform_run() -> Outcome:
                     "audit",
                     "--format=json",
                     "--no-interaction",
+                    # Override the project's audit.abandoned setting so the JSON
+                    # always carries the abandoned block Sentinel needs to inspect.
+                    *(["--abandoned=report"] if policy_abandoned_mode != "ignore" else []),
                     *extra_args,
                 ],
                 cwd=workspace,
@@ -1340,6 +1346,7 @@ def perform_run() -> Outcome:
             if output:
                 try:
                     parsed = parse_audit(output)
+                    audit_severities.update(parse_severities(output))
                     if policy_abandoned_mode != "ignore":
                         abandoned_packages.update(parse_abandoned(output))
                 except json.JSONDecodeError as exc:
@@ -1448,6 +1455,74 @@ def perform_run() -> Outcome:
         choices.sort()
         return choices[-1][1]
 
+    composer_install_cmd = [
+        "composer",
+        "install",
+        "--no-interaction",
+        "--no-progress",
+        "--no-scripts",
+        "--no-plugins",
+    ]
+
+    def excluded_lock_changes(before: Dict[str, str]) -> List[str]:
+        after = load_lock_versions(composer_lock)
+        return [
+            f"{name} {before.get(name) or '(absent)'} -> {after.get(name) or '(removed)'}"
+            for name in sorted(set(before) | set(after))
+            if sentinel_policy.matches_any(name, policy_exclude_packages)
+            and before.get(name) != after.get(name)
+        ]
+
+    def run_composer_guarded(cmd: List[str], retry_cmd: List[str]) -> subprocess.CompletedProcess:
+        """Run a Composer update/require without changing excluded packages.
+
+        ``--with-all-dependencies`` may move packages matched by
+        filters.exclude_packages. When it does, composer.json/composer.lock are
+        restored and the command is retried without the flag; if excluded
+        packages still change, the files are restored and a failure returned.
+        """
+        if not policy_exclude_packages:
+            return run(cmd, cwd=workspace, capture_output=True)
+        snapshot = {
+            path: path.read_bytes() for path in (composer_json, composer_lock) if path.exists()
+        }
+
+        def restore() -> None:
+            for path, content in snapshot.items():
+                path.write_bytes(content)
+
+        before = load_lock_versions(composer_lock)
+        proc = run(cmd, cwd=workspace, capture_output=True)
+        if proc.returncode != 0:
+            return proc
+        changed = excluded_lock_changes(before)
+        if not changed:
+            return proc
+        warning(
+            f"composer {cmd[1]} changed excluded packages ({'; '.join(changed)}); "
+            "reverting and retrying without updating all dependencies"
+        )
+        restore()
+        proc = run(retry_cmd, cwd=workspace, capture_output=True)
+        retry_changed = excluded_lock_changes(before) if proc.returncode == 0 else []
+        if proc.returncode == 0 and not retry_changed:
+            message = (
+                f"Kept filters.exclude_packages unchanged by retrying composer {cmd[1]} "
+                f"without all dependencies (would have changed: {'; '.join(changed)})"
+            )
+            excluded_guard_warnings.append(message)
+            notice(message)
+            return proc
+        restore()
+        run(composer_install_cmd, cwd=workspace, capture_output=True)
+        message = (
+            f"composer {cmd[1]} reverted: it would change packages matched by "
+            f"filters.exclude_packages ({'; '.join(retry_changed or changed)})"
+        )
+        excluded_guard_warnings.append(message)
+        warning(message)
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=message)
+
     def attempt_require_adjustment(
         target: Dict[str, str],
         advisory: Dict[str, str],
@@ -1508,10 +1583,9 @@ def perform_run() -> Outcome:
         notice(
             f"Running composer require for {package}:{target_version} in {section} (previous constraint '{existing_constraint}')"
         )
-        require_proc = run(
-            remediation_build_require_command(package, target_version, section),
-            cwd=workspace,
-            capture_output=True,
+        require_cmd = remediation_build_require_command(package, target_version, section)
+        require_proc = run_composer_guarded(
+            require_cmd, [arg for arg in require_cmd if arg != "--update-with-all-dependencies"]
         )
         if require_proc.returncode != 0:
             warning(
@@ -1537,7 +1611,7 @@ def perform_run() -> Outcome:
         return target_version
 
     vulnerabilities, policy_skipped = sentinel_policy.filter_advisories(
-        collect_audit_results(), policy_data
+        collect_audit_results(), policy_data, audit_severities
     )
     for entry in policy_skipped:
         notice(
@@ -1678,10 +1752,8 @@ def perform_run() -> Outcome:
                 "--no-plugins",
                 *packages,
             ]
-            update_proc = run(
-                update_cmd,
-                cwd=workspace,
-                capture_output=True,
+            update_proc = run_composer_guarded(
+                update_cmd, [arg for arg in update_cmd if arg != "--with-all-dependencies"]
             )
             update_attempted = True
             if update_proc.returncode != 0:
