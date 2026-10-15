@@ -87,7 +87,13 @@ from typing import Any, Dict, Optional
 
 SRC_DIR = Path(os.environ.get("SENTINEL_SRC_DIR", Path(__file__).parent if "__file__" in dir() else "."))
 sys.path.insert(0, str(SRC_DIR))
-from security import is_allowed_token_env as _is_allowed_token_env, is_valid_repo, build_auth_header  # type: ignore
+from security import (  # type: ignore
+    is_allowed_token_env as _is_allowed_token_env,
+    is_valid_repo,
+    describe_process_failure,
+    git_push,
+    mask_secret,
+)
 
 
 if len(sys.argv) < 2:
@@ -301,18 +307,15 @@ if not token_value:
     )
     sys.exit(68)
 
-# Push updated base branch — pass token via http.extraheader to avoid URL leakage
-_auth_header = build_auth_header(token_value)
-run(
-    [
-        "git",
-        "-c", f"http.https://github.com/.extraheader={_auth_header}",
-        "push",
-        "origin",
-        pr_base,
-    ],
-    check=True,
-)
+# Push updated base branch. Credentials travel via GIT_CONFIG_* env vars,
+# never argv, so a failure cannot leak them into the job log (see #35).
+mask_secret(token_value)
+push = git_push(["origin", pr_base], token_value, cwd=str(workspace), check=False)
+if push.returncode != 0:
+    error(
+        f"Failed to push updated '{pr_base}' to origin ({describe_process_failure(push.returncode, push.stderr, [token_value])})"
+    )
+    sys.exit(push.returncode or 1)
 
 if status == "fast-forward":
     notice(f"Fast-forwarded '{pr_base}' from '{production_branch}' and pushed to origin")
