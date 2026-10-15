@@ -388,7 +388,7 @@ def test_rejected_push_warns_and_exits_zero(tmp_path):
     result = h.run()
 
     assert result.returncode == 0, result.stderr
-    assert "::warning::Push of branch 'deps/composer-sentinel' was rejected" in result.stderr
+    assert "::warning::git push of deps/composer-sentinel failed (exit 1" in result.stderr
     assert "Traceback" not in result.stderr
     assert "extraheader" not in result.stderr
     assert "fake-test-token" not in result.stderr + result.stdout

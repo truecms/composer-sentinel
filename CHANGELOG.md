@@ -2,6 +2,12 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [1.0.28] - 2026-10-15
+### Changed
+- Gated the moving major tag on a successful `Tests` run; `Tag Release` is now the only workflow that moves it (removed `update-major-tag.yml`).
+- Pinned the Docker base image by digest, Python dependencies by version and hash, and GitHub Actions by commit SHA.
+- Documented commit SHA pinning as the recommended consumer setup.
+
 ## [1.0.27] - 2026-03-10
 ### Changed
 - Hardened Composer installer and yq binary downloads with signature and checksum verification.

@@ -1,161 +1,196 @@
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-import pytest
 
-# Ensure current directory is in sys.path for importing local modules
-current_dir = Path(__file__).parent
+SRC_DIR = Path(__file__).resolve().parents[2] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-if str(current_dir) not in sys.path:
-    sys.path.append(str(current_dir))
+from automerge_guard import (  # noqa: E402
+    GITHUB_ACTIONS_BOT,
+    evaluate_all_checks,
+    resolve_sentinel_actor,
+    select_durable_pull,
+    validate_changed_files,
+    validate_pull_identity,
+)
 
-from mocks import MockGitHubAPI
+REPO = "org/repo"
+CANDIDATES = ["deps/composer-sentinel", "deps/repo"]
+ACTOR = "sentinel-bot"
 
-def log(level: str, message: str) -> None:
-    print(f"::{level}::{message}")
 
-# --- Logic to Test (Mirrored from src/automerge.sh BEFORE FIX) ---
-def discover_pull_request_buggy(
-    api: MockGitHubAPI,
-    repo: str,
-    pr_number: int,
-    branch_candidates: List[str],
-    branch_prefix: Optional[str],
-) -> Optional[Dict[str, Any]]:
-    # owner = repo.split("/", 1)[0] if "/" in repo else repo
-    # In the real code this is calculated, but for the mock API helper we need consistency.
-    # We will assume the mock API handles the filtering correctly based on the 'head' param passed to it.
-
-    owner = repo.split("/", 1)[0] if "/" in repo else repo
-
-    if pr_number > 0:
-        # log("notice", f"Attempting to load PR #{pr_number}")
-        # return api.get_pull(pr_number)
-        pass # Not testing explicit PR number case here
-
-    for candidate in branch_candidates:
-        head_ref = f"{owner}:{candidate}"
-        pulls = api.list_open_pulls(head=head_ref, per_page=1, max_pages=1)
-        if pulls:
-            log("notice", f"Found PR via head ref {head_ref}")
-            return pulls[0]
-
-    pulls = api.list_open_pulls()
-
-    if branch_prefix:
-        for pull in pulls:
-            head_ref = (pull.get("head") or {}).get("ref")
-            if isinstance(head_ref, str) and head_ref.startswith(branch_prefix):
-                log("notice", f"Selected PR #{pull.get('number')} matching prefix '{branch_prefix}'")
-                return pull
-        # FIXED: If prefix was required but not found, log it and do NOT fall back to random PR
-        log("notice", f"No open PR found matching prefix '{branch_prefix}'; skipping auto-selection")
-        return None
-
-    return pulls[0] if pulls else None
-
-# --- Test Cases ---
-
-def test_automerge_selects_pr_matching_prefix():
-    """
-    Good Example: PR matches the required prefix.
-    """
-    matching_pr = {
-        "number": 101,
-        "head": {"ref": "deps/upgrade-lib", "repo": {"full_name": "org/repo"}},
-    }
-    other_pr = {
-        "number": 102,
-        "head": {"ref": "feature/new-stuff", "repo": {"full_name": "org/repo"}},
+def make_pull(number, ref, head_repo=REPO, author=ACTOR):
+    return {
+        "number": number,
+        "user": {"login": author},
+        "head": {"ref": ref, "sha": "abc", "repo": {"full_name": head_repo}},
     }
 
-    # Order shouldn't matter if we prioritize prefix
-    mock_api = MockGitHubAPI(pulls=[other_pr, matching_pr])
 
-    result = discover_pull_request_buggy(
-        api=mock_api,
-        repo="org/repo",
-        pr_number=0,
-        branch_candidates=[],
-        branch_prefix="deps/"
-    )
+class FakeAPI:
+    def __init__(self, pulls=None, status=None, runs=None, user=None):
+        self.pulls = pulls or []
+        self.status = status or {"state": "pending", "statuses": []}
+        self.runs = runs or []
+        self.user = user
+        self.head_queries: List[Optional[str]] = []
 
-    assert result is not None
-    assert result["number"] == 101
-    assert result["head"]["ref"] == "deps/upgrade-lib"
+    def list_open_pulls(self, head=None, per_page=100, max_pages=5):
+        self.head_queries.append(head)
+        # GitHub filters by "owner:branch"; a fork owned by the same login
+        # cannot exist, but a differently named fork owner would never match.
+        owner, _, ref = (head or "").partition(":")
+        return [
+            p for p in self.pulls
+            if p["head"]["ref"] == ref and p["head"]["repo"]["full_name"].split("/")[0] == owner
+        ]
 
+    def get_commit_status(self, sha):
+        return self.status
 
-def test_automerge_returns_none_when_prefix_not_matched():
-    """
-    Bad Example (The Bug Case): Prefix is set, but no PR matches.
-    Should return None, not fall back to unrelated PRs.
-    """
-    unrelated_pr = {
-        "number": 123,
-        "head": {"ref": "feature/something-else", "repo": {"full_name": "org/repo"}},
-    }
+    def list_check_runs(self, sha):
+        return self.runs
 
-    mock_api = MockGitHubAPI(pulls=[unrelated_pr])
-
-    result = discover_pull_request_buggy(
-        api=mock_api,
-        repo="org/repo",
-        pr_number=0,
-        branch_candidates=[],
-        branch_prefix="deps/"
-    )
-
-    assert result is None
+    def get_authenticated_user(self):
+        if self.user is None:
+            raise RuntimeError("403")
+        return self.user
 
 
-def test_automerge_fallback_when_no_prefix_configured():
-    """
-    Good Example: No prefix configured, should fall back to first available PR.
-    """
-    any_pr = {
-        "number": 202,
-        "head": {"ref": "feature/anything", "repo": {"full_name": "org/repo"}},
-    }
+# --- PR selection -----------------------------------------------------------
 
-    mock_api = MockGitHubAPI(pulls=[any_pr])
-
-    result = discover_pull_request_buggy(
-        api=mock_api,
-        repo="org/repo",
-        pr_number=0,
-        branch_candidates=[],
-        branch_prefix=None # No prefix requirement
-    )
-
-    assert result is not None
-    assert result["number"] == 202
+def test_selects_exact_durable_branch():
+    api = FakeAPI(pulls=[make_pull(1, "deps/composer-sentinel")])
+    assert select_durable_pull(api, REPO, CANDIDATES)["number"] == 1
 
 
-def test_automerge_explicit_pr_number_priority():
-    """
-    Good Example: User explicitly requested a PR number.
-    (Note: The python function under test currently has `if pr_number > 0: pass`,
-    so we are verifying the rest of the logic, but in a real integration test
-    we would verify it calls get_pull).
-
-    For this unit test of the search logic, we aren't testing the direct fetch
-    branch of the code, but we can verify it doesn't break.
-    """
-    pass # Skipped as the python extraction for test stubbed this out.
+def test_selects_legacy_branch():
+    api = FakeAPI(pulls=[make_pull(2, "deps/repo")])
+    assert select_durable_pull(api, REPO, CANDIDATES)["number"] == 2
 
 
-def test_automerge_no_open_pulls():
-    """
-    Bad Example: No open PRs at all.
-    """
-    mock_api = MockGitHubAPI(pulls=[])
+def test_no_prefix_fallback_for_other_deps_branches():
+    api = FakeAPI(pulls=[make_pull(3, "deps/drupal_core_10.3.1"), make_pull(4, "deps/anything")])
+    assert select_durable_pull(api, REPO, CANDIDATES) is None
+    assert all(q in {"org:deps/composer-sentinel", "org:deps/repo"} for q in api.head_queries)
 
-    result = discover_pull_request_buggy(
-        api=mock_api,
-        repo="org/repo",
-        pr_number=0,
-        branch_candidates=[],
-        branch_prefix="deps/"
-    )
 
-    assert result is None
+def test_fork_pr_with_durable_branch_name_is_never_selected():
+    # Simulate an API that ignores the owner filter and returns a fork PR.
+    fork = make_pull(5, "deps/composer-sentinel", head_repo="org-fork/repo")
+
+    class LooseAPI(FakeAPI):
+        def list_open_pulls(self, head=None, per_page=100, max_pages=5):
+            return [fork]
+
+    assert select_durable_pull(LooseAPI(), REPO, CANDIDATES) is None
+
+
+# --- Identity ---------------------------------------------------------------
+
+def test_identity_accepts_sentinel_pr():
+    assert validate_pull_identity(make_pull(1, "deps/composer-sentinel"), REPO, CANDIDATES, ACTOR) is None
+
+
+def test_identity_rejects_fork_pr():
+    pull = make_pull(1, "deps/composer-sentinel", head_repo="attacker/repo")
+    assert "Head repository" in validate_pull_identity(pull, REPO, CANDIDATES, ACTOR)
+
+
+def test_identity_rejects_human_author():
+    pull = make_pull(1, "deps/composer-sentinel", author="some-human")
+    assert "author" in validate_pull_identity(pull, REPO, CANDIDATES, ACTOR)
+
+
+def test_identity_rejects_non_durable_branch():
+    pull = make_pull(1, "deps/other")
+    assert "durable branch" in validate_pull_identity(pull, REPO, CANDIDATES, ACTOR)
+
+
+def test_identity_rejects_missing_actor():
+    assert "actor" in validate_pull_identity(make_pull(1, "deps/composer-sentinel"), REPO, CANDIDATES, "")
+
+
+# --- Actor resolution -------------------------------------------------------
+
+def test_actor_prefers_configured_value():
+    assert resolve_sentinel_actor("bot", FakeAPI(user={"login": "x"}), "GITHUB_TOKEN") == ("bot", "configured")
+
+
+def test_actor_defaults_to_token_user():
+    assert resolve_sentinel_actor(None, FakeAPI(user={"login": "pat-owner"}), "COMPOSER_SENTINEL_TOKEN")[0] == "pat-owner"
+
+
+def test_actor_github_token_falls_back_to_actions_bot():
+    assert resolve_sentinel_actor(None, FakeAPI(), "GITHUB_TOKEN")[0] == GITHUB_ACTIONS_BOT
+
+
+def test_actor_unresolved_for_unknown_token():
+    assert resolve_sentinel_actor(None, FakeAPI(), "COMPOSER_SENTINEL_TOKEN")[0] is None
+
+
+# --- Changed files ----------------------------------------------------------
+
+def test_files_composer_only_ok():
+    files = [{"filename": "composer.json"}, {"filename": "composer.lock"}]
+    assert validate_changed_files(files, False) is None
+
+
+def test_files_non_composer_change_rejected():
+    files = [{"filename": "composer.lock"}, {"filename": ".github/workflows/ci.yml"}]
+    assert ".github/workflows/ci.yml" in validate_changed_files(files, False)
+
+
+def test_files_nested_composer_rejected():
+    assert validate_changed_files([{"filename": "web/composer.json"}], False) is not None
+
+
+def test_files_rename_from_other_path_rejected():
+    files = [{"filename": "composer.json", "previous_filename": "evil.php", "status": "renamed"}]
+    assert "evil.php" in validate_changed_files(files, False)
+
+
+def test_files_truncated_or_empty_rejected():
+    assert validate_changed_files([{"filename": "composer.lock"}], True) is not None
+    assert validate_changed_files([], False) is not None
+
+
+# --- Checks -----------------------------------------------------------------
+
+def run(name, status="completed", conclusion="success"):
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def test_checks_all_green():
+    api = FakeAPI(status={"state": "success", "statuses": [{"context": "ci", "state": "success"}]},
+                  runs=[run("tests"), run("lint", conclusion="skipped")])
+    ok, _, problems = evaluate_all_checks(api, "abc")
+    assert ok, problems
+
+
+def test_checks_runs_only_green_without_statuses():
+    ok, _, _ = evaluate_all_checks(FakeAPI(runs=[run("tests")]), "abc")
+    assert ok
+
+
+def test_checks_failing_run_blocks():
+    ok, _, problems = evaluate_all_checks(FakeAPI(runs=[run("tests"), run("lint", conclusion="failure")]), "abc")
+    assert not ok and any("lint" in p for p in problems)
+
+
+def test_checks_pending_run_blocks():
+    ok, _, problems = evaluate_all_checks(FakeAPI(runs=[run("tests", status="in_progress", conclusion=None)]), "abc")
+    assert not ok and any("in_progress" in p for p in problems)
+
+
+def test_checks_failing_status_blocks():
+    api = FakeAPI(status={"state": "failure", "statuses": [{"context": "ci", "state": "failure"}]},
+                  runs=[run("tests")])
+    ok, _, _ = evaluate_all_checks(api, "abc")
+    assert not ok
+
+
+def test_checks_none_reported_passes():
+    ok, details, problems = evaluate_all_checks(FakeAPI(status={"state": "pending", "statuses": []}), "abc")
+    assert ok and not details and not problems
