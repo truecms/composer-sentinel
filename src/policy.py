@@ -17,7 +17,6 @@ SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 DEFAULT_RENOVATE_MODE = "warn"
 DEFAULT_RENOVATE_LABELS = ["renovate"]
 DEFAULT_RENOVATE_BRANCH_PREFIXES = ["renovate/"]
-UNKNOWN_SEVERITY_TRACKING_LABEL = "composer-sentinel:unknown-severity"
 
 
 def _section(policy: Any, name: str) -> Dict[str, Any]:
@@ -94,23 +93,17 @@ def matches_any(package: str, patterns: Iterable[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern.strip().lower()) for pattern in patterns)
 
 
-def package_severities(
-    package: str,
-    advisory: Dict[str, Any],
-    severities: Optional[Dict[str, List[str]]] = None,
-) -> List[str]:
-    """Return the severities of every advisory reported for ``package``.
+def package_severities(advisory: Dict[str, Any]) -> List[str]:
+    """Return the severities of every advisory parsed for a package.
 
-    Prefers a per-package ``advisories`` list on the entry when present, then
-    the raw audit severities, then the entry's own (single) severity.
+    Uses the per-package ``advisories`` list from ``parse_audit`` when present,
+    otherwise the entry's own severity.
     """
     nested = advisory.get("advisories")
     if isinstance(nested, list):
         values = [str(item.get("severity") or "unknown") for item in nested if isinstance(item, dict)]
         if values:
             return values
-    if severities and severities.get(package):
-        return list(severities[package])
     return [str(advisory.get("severity") or "unknown")]
 
 
@@ -127,7 +120,6 @@ def highest_severity(values: Iterable[Any]) -> str:
 def filter_advisories(
     advisories: Dict[str, Dict[str, Any]],
     policy: Any,
-    severities: Optional[Dict[str, List[str]]] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
     """Split advisories into (kept, skipped) according to policy filters.
 
@@ -153,10 +145,10 @@ def filter_advisories(
             justification = "Not listed in filters.only_packages"
         elif threshold and not any(
             severity_meets_threshold(value, threshold)
-            for value in package_severities(package, advisory, severities)
+            for value in package_severities(advisory)
         ):
             reason = "below-min-severity"
-            highest = highest_severity(package_severities(package, advisory, severities))
+            highest = highest_severity(package_severities(advisory))
             justification = (
                 f"Highest severity '{highest}' is below mode.min_severity '{threshold}'"
             )
@@ -236,52 +228,6 @@ def ensure_pr(
 
 
 # ---------------------------------------------------------------------------
-# unknown_severity.*
-# ---------------------------------------------------------------------------
-def unknown_severity_settings(policy: Any) -> Dict[str, Any]:
-    section = _section(policy, "unknown_severity")
-    owner = section.get("owner")
-    return {
-        "create_issue": section.get("create_issue") is not False,
-        "labels": _string_list(section.get("labels")),
-        "assignees": _string_list(section.get("assignees")),
-        "owner": owner.strip() if isinstance(owner, str) and owner.strip() else None,
-    }
-
-
-def build_unknown_issue_request(
-    settings: Dict[str, Any],
-    unknown_entries: List[Dict[str, Any]],
-    *,
-    run_id: str,
-    timestamp: Optional[str] = None,
-    durable_pr: Optional[Dict[str, Any]] = None,
-    action_url: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """Build the request consumed by ``null_severity_issue.sh render|sync``.
-
-    Returns None when there is nothing to escalate or the policy disables
-    issue creation (``unknown_severity.create_issue: false``).
-    """
-    if not unknown_entries or not settings.get("create_issue", True):
-        return None
-    policy_block: Dict[str, Any] = {
-        "labels": list(settings.get("labels") or []),
-        "assignees": list(settings.get("assignees") or []),
-    }
-    if settings.get("owner"):
-        policy_block["owner"] = settings["owner"]
-    return {
-        "run_id": run_id,
-        "timestamp": timestamp,
-        "packages": list(unknown_entries),
-        "policy": {"unknown_severity": policy_block},
-        "durable_pr": dict(durable_pr or {}),
-        "action_url": action_url,
-    }
-
-
-# ---------------------------------------------------------------------------
 # renovate_guard.*
 # ---------------------------------------------------------------------------
 def renovate_guard_settings(policy: Any, input_mode: Optional[str] = None) -> Dict[str, Any]:
@@ -345,7 +291,6 @@ def collect_renovate_signals(
 
 __all__ = [
     "abandoned_mode",
-    "build_unknown_issue_request",
     "collect_renovate_signals",
     "ensure_pr",
     "filter_advisories",
@@ -358,5 +303,4 @@ __all__ = [
     "renovate_guard_settings",
     "severity_meets_threshold",
     "strategy",
-    "unknown_severity_settings",
 ]

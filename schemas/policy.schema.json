@@ -96,7 +96,8 @@
       "properties": {
         "allow_auto_merge": {"type": "boolean"},
         "force": {"type": "boolean"},
-        "merge_method": {"type": "string"}
+        "merge_method": {"type": "string"},
+        "sentinel_actor": {"type": "string"}
       }
     },
     "unknown_severity": {

@@ -104,9 +104,17 @@ merge_policy:
   # Force mode still requires all required status checks to succeed; Sentinel
   # will refuse to merge if conflicts are present and will raise/update a GitHub
   # issue documenting the conflict for follow-up.
-  # Ensure the PAT owner supplying COMPOSER_SENTINEL_TOKEN can bypass branch
-  # protection ("Bypass branch protection rules" permission or bypass list entry);
-  # otherwise GitHub keeps the PR in mergeable_state='blocked'.
+  # Automerge only merges the durable PR when all of these hold:
+  #   - head branch is exactly the durable branch (deps/composer-sentinel or the
+  #     legacy deps/<repo>) in this repository (fork PRs are never selected);
+  #   - the PR author is the Sentinel actor (sentinel_actor below, the
+  #     `sentinel-actor` input, or by default the user the token authenticates as);
+  #   - only composer.json and composer.lock are changed;
+  #   - CI is green: with no `required-checks` input, the combined status and every
+  #     check run on the head commit must succeed (pending counts as not ready);
+  #     a head commit with no statuses and no check runs at all is merged.
+  # Branch protection still applies; do not give the token bypass permissions.
+  # sentinel_actor: security-bot
 
 unknown_severity:
   create_issue: true          # false: no escalation issue for unknown-severity advisories
@@ -134,14 +142,16 @@ Keys removed in this release (`self_update`, `sync`, `runtime.php.extensions`, `
 
 ## Using Sentinel in Another Repository (Target Repository)
 1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).
-2. **Reference by tag** – use the moving `v1` tag for consumers; pin to a branch or commit SHA when testing changes:
+2. **Pin to a commit SHA (recommended)** – reference a release by its full commit SHA with the version in a trailing comment. A SHA is immutable, so a later push or a moved tag cannot change the code that runs with your write-capable token. Dependabot and Renovate understand this format and propose upgrades:
    ```yaml
+   # Recommended: immutable commit SHA of a release tag
+   uses: truecms/composer-sentinel/actions/sentinel@<40-char-commit-sha> # v1.2.3
+   # Convenience only: the moving major tag, which follows every tested release on 1.x
    uses: truecms/composer-sentinel/actions/sentinel@v1
-   # or pin to a branch while testing
+   # Testing a branch
    uses: truecms/composer-sentinel/actions/sentinel@001-implement-composer-sentinel
-   # or pin to an immutable commit
-   uses: truecms/composer-sentinel/actions/sentinel@<commit-sha>
    ```
+   Resolve the SHA for a release with `gh api repos/truecms/composer-sentinel/commits/v1.2.3 --jq .sha`. The same applies to the `ref:` input when checking the action out with `actions/checkout`, and to third-party actions such as `actions/checkout` itself.
 3. **Create workflows in the consumer repo**:
    - `.github/workflows/composer-sentinel.yml`
    - `.github/workflows/composer-sentinel-automerge.yml`
@@ -175,7 +185,7 @@ jobs:
       workflows: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 
@@ -223,7 +233,7 @@ jobs:
       workflows: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 
@@ -258,14 +268,19 @@ jobs:
 
 ## Observability & Escalations
 - **PR Body Append** – `render_pr.py update-pr` appends a new section for every run while preserving history and handles GitHub API retries/pagination.
-- **Unknown Severity Issue** – `null_severity_issue.sh sync` finds or creates a consolidated issue (`composer-sentinel:unknown-severity`) and supports a `--dry-run` preview mode. Sentinel's JSON output carries the ready-made request under `unknown_severity.issue_request` (built from the `unknown_severity` policy; `null` when `create_issue: false`).
+- **Unknown Severity Issue** – `null_severity_issue.sh sync` finds or creates a consolidated issue (`composer-sentinel:unknown-severity`) and supports a `--dry-run` preview mode.
 - **Annotations & Logs** – Sentinel emits annotations for branch sync status, policy exclusions, Renovate guard messaging, durable PR skip notices, and rate-limit warnings while keeping the workflow exit code zero.
 
 ## Releasing & Versioning
 1. Run the full test suite and publish a release branch.
-2. Inspect remote tags (`git ls-remote --tags origin`) and choose the next available semantic version before creating it locally. Tag the Docker image with that version (e.g. `v1.0.2`) and push the tag.
+2. Push to the `<major>.x` branch (e.g. `1.x`). The `Tag Release` workflow runs only after the `Tests` workflow succeeds for that push. It then creates the next patch tag (e.g. `v1.0.2`) on the tested commit and moves the major tag (`v1`) to it. It is the only workflow that moves the major tag, and it skips commits that are no longer the branch tip.
 3. Create a GitHub Release referencing the tag; optionally publish to the GitHub Marketplace for discoverability.
-4. Maintain a moving major tag (`v1`) so consumers can pin without adopting breaking changes.
+4. Consumers should pin to the release commit SHA (see above); the moving `v1` tag remains available for convenience.
+
+### Build supply chain
+- Third-party actions in this repository are pinned to full commit SHAs with a `# vX.Y.Z` comment. Resolve new SHAs with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (dereference annotated tags via `git/tags/<sha>`).
+- The Docker base image is pinned by digest in `Dockerfile`; bump it deliberately.
+- Python dependencies are pinned with hashes in `requirements.txt` (image runtime) and `requirements-dev.txt` (Tests workflow) and installed with `--require-hashes`. Edit the matching `.in` file and regenerate with the `uv pip compile` command noted at its top.
 
 ## Security Hardening
 
@@ -303,7 +318,8 @@ git:
 
 ### Other Security Improvements (Non-Breaking)
 
-- **Token no longer embedded in git remote URLs** — credentials are now passed via `http.extraheader` to avoid leaking tokens in git config, process listings, and error messages.
+- **Token no longer embedded in git remote URLs** — credentials are passed to git through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` environment variables (never on the command line), failed git commands are logged as exit code plus redacted stderr, and the base64 auth value is registered with `::add-mask::`.
+- **Composer runs without credentials** — Composer commands run with `--no-plugins` and an environment stripped of `*_TOKEN`, `*_PASSWORD` and `*_SECRET` variables (`COMPOSER_AUTH` is kept).
 - **GITHUB_OUTPUT sanitisation** — newline characters are stripped from values written to `$GITHUB_OUTPUT` to prevent delimiter injection.
 - **PHP version validation** — the `runtime.php.version` value is validated against a strict digits-and-dots pattern before being used in package installation.
 - **Token passed via environment** — the null-severity-issue sync command no longer passes the GitHub token as a CLI argument (visible in `/proc`); it uses an environment variable instead.
