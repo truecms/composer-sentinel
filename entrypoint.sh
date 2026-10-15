@@ -75,7 +75,10 @@ CONFIG_UPGRADE_BRANCH = "sentinel/configuration-updgrade"
 from security import (  # type: ignore
     is_allowed_token_env as _is_allowed_token_env,
     validate_repo as _validate_repo,
-    build_auth_header,
+    composer_env as _composer_env,
+    describe_exception as _describe_exception,
+    git_push as _git_push,
+    mask_secret as _mask_secret,
 )
 from render_pr import GitHubClient, GitHubError  # type: ignore
 from composer_audit import parse_audit
@@ -134,7 +137,9 @@ def warning(message: str) -> None:
 
 
 def run(cmd: List[str], *, cwd: Path, check: bool = False, capture_output: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=str(cwd), check=check, capture_output=capture_output, text=True)
+    # Composer may run third-party plugin code: never hand it push/API tokens.
+    env = _composer_env() if cmd and cmd[0] == "composer" else None
+    return subprocess.run(cmd, cwd=str(cwd), check=check, capture_output=capture_output, text=True, env=env)
 
 
 def load_lock_versions(lock_path: Path) -> Dict[str, str]:
@@ -485,15 +490,20 @@ def configure_git_identity(workspace: Path) -> None:
 
 
 def push_branch(workspace: Path, repo: str, branch: str, token: str) -> None:
-    _auth_header = build_auth_header(token)
-    run([
-        "git",
-        "-c", f"http.https://github.com/.extraheader={_auth_header}",
-        "push",
-        "--force-with-lease",
-        "origin",
-        branch,
-    ], cwd=workspace, check=True)
+    # Credentials travel via GIT_CONFIG_* env vars, never argv (see #35).
+    try:
+        _git_push(["--force-with-lease", "origin", branch], token, cwd=str(workspace), check=True)
+    except subprocess.CalledProcessError as exc:
+        warning(f"git push of {branch} failed ({_describe_exception(exc, [token])})")
+        raise
+
+
+def delete_remote_branch(workspace: Path, branch: str, token: str) -> None:
+    proc = _git_push(["origin", f":{branch}"], token, cwd=str(workspace), check=False)
+    if proc.returncode != 0:
+        warning(f"Failed to delete remote branch {branch} (exit {proc.returncode}): {proc.stderr.strip()[:240]}")
+        return
+    notice(f"Requested remote deletion of obsolete branch {branch}")
 
 
 def ensure_pr(
@@ -556,7 +566,7 @@ def maybe_create_configuration_upgrade_pr(
             capture_output=True,
         )
     except subprocess.CalledProcessError as exc:  # pragma: no cover
-        warning(f"Unable to inspect git status for configuration upgrade: {exc}")
+        warning(f"Unable to inspect git status for configuration upgrade: {_describe_exception(exc, [token])}")
         return
 
     uncommitted_lines = [line for line in status.stdout.splitlines() if line.strip()]
@@ -623,7 +633,7 @@ def maybe_create_configuration_upgrade_pr(
                 check=True,
             )
         except subprocess.CalledProcessError as exc:
-            warning(f"Failed to rename legacy policy file for configuration upgrade: {exc}")
+            warning(f"Failed to rename legacy policy file for configuration upgrade: {_describe_exception(exc, [token])}")
             return
 
         post_status = run(
@@ -677,13 +687,13 @@ def maybe_create_configuration_upgrade_pr(
             "Opened configuration upgrade PR to migrate Composer Sentinel policy file to .github/composer-sentinel-settings.yml"
         )
     except (subprocess.CalledProcessError, GitHubError) as exc:  # type: ignore[name-defined]
-        warning(f"Failed to prepare configuration upgrade PR: {exc}")
+        warning(f"Failed to prepare configuration upgrade PR: {_describe_exception(exc, [token])}")
     finally:
         target_ref = current_ref or base_branch
         try:
             run(["git", "checkout", target_ref], cwd=workspace, check=True)
         except subprocess.CalledProcessError as exc:  # pragma: no cover
-            warning(f"Failed to restore branch after configuration upgrade attempt: {exc}")
+            warning(f"Failed to restore branch after configuration upgrade attempt: {_describe_exception(exc, [token])}")
 
 
 def perform_run() -> Outcome:
@@ -954,6 +964,7 @@ def perform_run() -> Outcome:
     composer_lock = workspace / "composer.lock"
 
     api_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
+    _mask_secret(api_token)
     existing_pr_data: Optional[Dict[str, Any]] = None
     client: Optional[GitHubClient] = None
     if api_token:
@@ -1243,7 +1254,7 @@ def perform_run() -> Outcome:
         warning("Composer executable not available; audit skipped")
         composer_version = None
     else:
-        composer_version = run(["composer", "--version"], cwd=workspace, capture_output=True).stdout.strip()
+        composer_version = run(["composer", "--version", "--no-plugins"], cwd=workspace, capture_output=True).stdout.strip()
         notice(composer_version)
 
     def collect_audit_results() -> Dict[str, Dict[str, str]]:
@@ -1258,6 +1269,7 @@ def perform_run() -> Outcome:
                     "audit",
                     "--format=json",
                     "--no-interaction",
+                    "--no-plugins",
                     *extra_args,
                 ],
                 cwd=workspace,
@@ -1335,6 +1347,7 @@ def perform_run() -> Outcome:
                 package,
                 "--all",
                 "--format=json",
+                "--no-plugins",
             ],
             cwd=workspace,
             capture_output=True,
@@ -1773,6 +1786,7 @@ def perform_run() -> Outcome:
             branch_name = desired_branch_name
 
     preferred_push_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
+    _mask_secret(preferred_push_token)
     if not preferred_push_token:
         warning(
             "No authentication token available for git pushes; durable PR may not be updated"
@@ -1816,22 +1830,9 @@ def perform_run() -> Outcome:
                 )
                 pr_number = pr.get("number") if pr else None
                 pr_url = pr.get("html_url") if pr else None
-                _cleanup_header = build_auth_header(preferred_push_token)
                 for obsolete_branch in branches_to_delete:
                     if obsolete_branch != branch_name:
-                        run(
-                            [
-                                "git",
-                                "-c", f"http.https://github.com/.extraheader={_cleanup_header}",
-                                "push", "origin", f":{obsolete_branch}",
-                            ],
-                            cwd=workspace,
-                            capture_output=True,
-                            check=False,
-                        )
-                        notice(
-                            f"Requested remote deletion of obsolete branch {obsolete_branch}"
-                        )
+                        delete_remote_branch(workspace, obsolete_branch, preferred_push_token)
             else:
                 warning("Authentication token missing; unable to push durable branch")
             pr_status = "updated"
@@ -1840,22 +1841,9 @@ def perform_run() -> Outcome:
     elif branches_to_delete and (workspace / ".git").exists():
         if preferred_push_token:
             configure_git_identity(workspace)
-            _auth_header = build_auth_header(preferred_push_token)
             for obsolete_branch in branches_to_delete:
                 if obsolete_branch != branch_name:
-                    run(
-                        [
-                            "git",
-                            "-c", f"http.https://github.com/.extraheader={_auth_header}",
-                            "push", "origin", f":{obsolete_branch}",
-                        ],
-                        cwd=workspace,
-                        capture_output=True,
-                        check=False,
-                    )
-                    notice(
-                        f"Requested remote deletion of obsolete branch {obsolete_branch}"
-                    )
+                    delete_remote_branch(workspace, obsolete_branch, preferred_push_token)
         else:
             warning(
                 "Authentication token missing; unable to retire legacy durable branch(es)"
