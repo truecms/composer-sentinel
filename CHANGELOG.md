@@ -4,6 +4,12 @@ This document tracks notable changes to Composer Sentinel. Add new entries to th
 
 ## [Unreleased]
 ### Changed
+- Actions now run the prebuilt `ghcr.io/truecms/composer-sentinel:v1` image, published by the new `publish-image.yml` workflow on each release, instead of rebuilding the Dockerfile per run.
+- `composer update` and `composer require` run with `--no-install`; `composer audit --locked` runs once per phase.
+- All subprocess calls have per-command timeouts (configurable via `SENTINEL_TIMEOUT_*`).
+- Automerge reads required checks from paginated `GET /commits/{sha}/check-runs` instead of one request per check suite.
+- Example workflows set `timeout-minutes` and a `concurrency` group.
+- Runtime `apt-get` PHP install now logs a warning.
 - Every entrypoint now validates the policy against `schemas/policy.schema.json` (shipped in the image with pinned `jsonschema`). By default each problem is a `::warning::` and the run continues with defaults; set `SENTINEL_POLICY_VALIDATION=error` (or the `policy-validation` input) to emit `::error` and exit 78. Invalid policies will fail the run by default starting in the next minor/major release.
 - Wired `mode.min_severity`, `mode.strategy`, `mode.abandoned`, `filters.exclude_packages`, `filters.only_packages`, `pr.title`, `pr.labels`, `pr.draft` and `renovate_guard.*` into the runtime.
 - The `renovate-guard-mode` input now defaults to empty so `renovate_guard.mode` from the policy applies; open Renovate PRs are detected by label and branch prefix.

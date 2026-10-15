@@ -3,7 +3,9 @@ name: Tag Release
 # Single workflow responsible for creating release tags and moving the major
 # tag (for example v1). It only runs after the Tests workflow completes
 # successfully for a push to a <major>.x release branch, so an untested commit
-# can never become the target of the moving major tag.
+# can never become the target of the moving major tag. The release image is
+# published to GHCR before the major tag moves, because the actions pull
+# ghcr.io/truecms/composer-sentinel:vX for whatever commit vX points at.
 #
 # Note: workflow_run triggers are read from the default branch, so changes to
 # this file take effect once merged to main.
@@ -32,6 +34,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      skip: ${{ steps.prep.outputs.skip }}
+      next_tag: ${{ steps.prep.outputs.next_tag }}
+      major_tag: ${{ steps.prep.outputs.major_tag }}
 
     steps:
       - name: Checkout tested commit
@@ -75,10 +81,18 @@ jobs:
             exit 0
           fi
 
-          existing_tags=$(git tag --points-at "$TESTED_SHA" | grep -E "^v${release_major}\\.[0-9]+\\.[0-9]+$" || true)
-          if [[ -n "$existing_tags" ]]; then
-            echo "Commit already has semantic version tags: $existing_tags"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
+          # An already-tagged commit reuses its tag so a failed image publish (and
+          # the major tag move that depends on it) can be retried.
+          existing=$(git tag --points-at "$TESTED_SHA" --sort=-v:refname \
+            | awk -v re="^v${release_major}\\\\.[0-9]+\\\\.[0-9]+$" '$0 ~ re && !found { print; found = 1 }')
+          if [[ -n "$existing" ]]; then
+            echo "Commit already tagged $existing; retrying image publish and major tag update"
+            {
+              echo "next_tag=$existing"
+              echo "major_tag=v${release_major}"
+              echo "tag_exists=true"
+              echo "skip=false"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -103,14 +117,14 @@ jobs:
           {
             echo "next_tag=v${release_major}.${minor}.${patch}"
             echo "major_tag=v${release_major}"
+            echo "tag_exists=false"
             echo "skip=false"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Create release and major tags
-        if: steps.prep.outputs.skip != 'true'
+      - name: Create release tag
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.tag_exists != 'true'
         env:
           NEXT_TAG: ${{ steps.prep.outputs.next_tag }}
-          MAJOR_TAG: ${{ steps.prep.outputs.major_tag }}
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
         shell: bash
         run: |
@@ -122,14 +136,52 @@ jobs:
           git tag -a "$NEXT_TAG" "$TESTED_SHA" -m "Release $NEXT_TAG"
           git push origin "refs/tags/$NEXT_TAG:refs/tags/$NEXT_TAG"
 
-          git tag -fa "$MAJOR_TAG" "$TESTED_SHA" -m "Update $MAJOR_TAG to $NEXT_TAG"
-          git push --force origin "refs/tags/$MAJOR_TAG:refs/tags/$MAJOR_TAG"
+  # Tags pushed with GITHUB_TOKEN do not trigger other workflows, so publish the
+  # release image explicitly. It moves the :vX image tag only for the newest
+  # release of the major.
+  publish-image:
+    needs: publish
+    if: needs.publish.outputs.skip == 'false'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      tag: ${{ needs.publish.outputs.next_tag }}
 
-      - name: Output summary
-        if: steps.prep.outputs.skip != 'true'
+  # The git major tag moves only after the image for the release exists.
+  move-major-tag:
+    needs: [publish, publish-image]
+    if: needs.publish.outputs.skip == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Move major tag
         env:
-          NEXT_TAG: ${{ steps.prep.outputs.next_tag }}
-          MAJOR_TAG: ${{ steps.prep.outputs.major_tag }}
-          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          NEXT_TAG: ${{ needs.publish.outputs.next_tag }}
+          MAJOR_TAG: ${{ needs.publish.outputs.major_tag }}
+        shell: bash
         run: |
-          echo "Published $NEXT_TAG and moved $MAJOR_TAG to $TESTED_SHA" >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+
+          git fetch --tags --force
+          latest=$(git tag -l "${MAJOR_TAG}.*.*" --sort=-v:refname \
+            | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found = 1 }')
+          if [[ "$NEXT_TAG" != "$latest" ]]; then
+            echo "::notice::$NEXT_TAG is not the latest $MAJOR_TAG release ($latest); leaving $MAJOR_TAG unchanged"
+            exit 0
+          fi
+
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+
+          target="$(git rev-parse "refs/tags/${NEXT_TAG}^{commit}")"
+          git tag -fa "$MAJOR_TAG" "$target" -m "Update $MAJOR_TAG to $NEXT_TAG"
+          git push --force origin "refs/tags/$MAJOR_TAG:refs/tags/$MAJOR_TAG"
+          echo "Published $NEXT_TAG image and moved $MAJOR_TAG to $target" >> "$GITHUB_STEP_SUMMARY"

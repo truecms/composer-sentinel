@@ -85,6 +85,7 @@ from typing import Any, Dict, Optional
 ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
+from sentinel_proc import run_command  # type: ignore
 from security import (  # type: ignore
     is_allowed_token_env as _is_allowed_token_env,
     is_valid_repo,
@@ -131,7 +132,7 @@ if not _is_allowed_token_env(token_secret):
 token_value = os.environ.get(token_secret) or os.environ.get("GITHUB_TOKEN")
 
 def run(cmd, *, check=False, capture_output=False):
-    return subprocess.run(
+    return run_command(
         cmd,
         cwd=str(workspace),
         check=check,
@@ -189,7 +190,7 @@ run(["git", "fetch", "--prune", "origin", pr_base, production_branch], check=Tru
 
 # Determine if fast-forward is possible (origin/pr_base is ancestor of origin/production)
 can_ff = (
-    subprocess.run(
+    run_command(
         [
             "git",
             "merge-base",
