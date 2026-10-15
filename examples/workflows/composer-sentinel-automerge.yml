@@ -25,8 +25,9 @@ permissions:
   pull-requests: write
 
 concurrency:
-  # Queue overlapping runs instead of letting them race on the same branch.
-  group: ${{ github.workflow }}-${{ github.repository }}
+  # Shared with the Composer Sentinel automerge/sentinel workflow: both touch the
+  # durable branch, so runs queue instead of racing on it.
+  group: composer-sentinel-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
