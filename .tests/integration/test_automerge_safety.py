@@ -170,6 +170,12 @@ def test_merges_sentinel_pr_when_all_checks_green(run_automerge):
     assert state.merge_calls == [{"merge_method": "merge", "sha": HEAD_SHA}]
 
 
+def test_merges_when_no_statuses_or_check_runs_exist(run_automerge):
+    state = FakeGitHub([make_pull()], runs=[], status={"state": "pending", "statuses": []})
+    payload, _ = run_automerge(state)
+    assert payload["result"] == "merged", payload
+
+
 def test_fork_pr_is_never_selected(run_automerge):
     state = FakeGitHub([make_pull(head_repo="attacker/example")])
     payload, _ = run_automerge(state)
