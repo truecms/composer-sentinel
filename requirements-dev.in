@@ -1,0 +1,7 @@
+# Python tooling used by the Tests workflow.
+# Regenerate requirements-dev.txt with:
+#   uv pip compile requirements-dev.in --python-version 3.11 --generate-hashes --universal -o requirements-dev.txt
+pytest
+jsonschema
+pyyaml
+yamllint

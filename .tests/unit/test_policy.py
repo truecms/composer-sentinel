@@ -1,7 +1,5 @@
 """Unit tests for src/policy.py: every policy key read there has an observable effect."""
 
-import json
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +11,6 @@ if str(SRC) not in sys.path:
 
 import policy  # noqa: E402
 
-NULL_SEVERITY_SCRIPT = SRC / "null_severity_issue.sh"
 
 
 def _advisory(severity: str, advisory_id: str = "GHSA-x") -> dict:
@@ -135,47 +132,6 @@ def test_ensure_pr_returns_existing_pr_untouched():
     assert [call[0] for call in client.calls] == ["GET"]
 
 
-# --- unknown_severity.* -------------------------------------------------------
-UNKNOWN = [{"package": "vendor/legacy", "advisory_id": "GHSA-1", "recommended": "manual"}]
-
-
-def test_unknown_severity_create_issue_false_disables_issue_request():
-    settings = policy.unknown_severity_settings({"unknown_severity": {"create_issue": False}})
-    assert settings["create_issue"] is False
-    assert policy.build_unknown_issue_request(settings, UNKNOWN, run_id="1") is None
-
-
-def test_unknown_severity_labels_assignees_owner_reach_rendered_issue(tmp_path):
-    settings = policy.unknown_severity_settings(
-        {
-            "unknown_severity": {
-                "labels": ["team:secops"],
-                "assignees": ["alice"],
-                "owner": "@secops",
-            }
-        }
-    )
-    assert settings["create_issue"] is True
-    request = policy.build_unknown_issue_request(
-        settings, UNKNOWN, run_id="99", durable_pr={"url": "https://github.com/o/r/pull/3"}
-    )
-    request_path = tmp_path / "request.json"
-    request_path.write_text(json.dumps(request), encoding="utf-8")
-
-    result = subprocess.run(
-        [str(NULL_SEVERITY_SCRIPT), "render", "--request", str(request_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    rendered = json.loads(result.stdout)
-    assert "team:secops" in rendered["labels"]
-    assert policy.UNKNOWN_SEVERITY_TRACKING_LABEL in rendered["labels"]
-    assert rendered["assignees"] == ["alice"]
-    assert "Required Owner: @secops" in rendered["body"]
-
-
 # --- renovate_guard.* ---------------------------------------------------------
 def test_renovate_guard_mode_precedence():
     configured = {"renovate_guard": {"mode": "block"}}
@@ -222,13 +178,18 @@ def test_collect_renovate_signals_defaults_detect_renovate():
 
 
 def test_min_severity_considers_every_advisory_of_a_package():
-    advisories = {"vendor/a": {"advisory_id": "A-1", "severity": "low"}}
-    settings = {"mode": {"min_severity": "high"}}
+    def entry(*levels):
+        return {
+            "advisory_id": "A-1",
+            "severity": levels[0],
+            "advisories": [{"advisory_id": f"A-{i}", "severity": s} for i, s in enumerate(levels)],
+        }
 
-    kept, skipped = policy.filter_advisories(advisories, settings, {"vendor/a": ["low", "critical"]})
+    settings = {"mode": {"min_severity": "high"}}
+    kept, skipped = policy.filter_advisories({"vendor/a": entry("low", "critical")}, settings)
     assert list(kept) == ["vendor/a"] and skipped == []
 
-    kept, skipped = policy.filter_advisories(advisories, settings, {"vendor/a": ["low", "medium"]})
+    kept, skipped = policy.filter_advisories({"vendor/a": entry("low", "medium")}, settings)
     assert kept == {} and "Highest severity 'medium'" in skipped[0]["justification"]
 
 

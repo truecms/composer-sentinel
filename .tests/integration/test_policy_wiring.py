@@ -302,7 +302,7 @@ def test_strategy_update_never_touches_composer_json_constraints(tmp_path):
     payload = _payload(result)
 
     assert not any(entry[:1] == ["require"] for entry in log)
-    assert "vendor/pinned-c" in {item["package"] for item in payload["unknown_severity"]["items"]}
+    assert "vendor/pinned-c" in {item["package"] for item in payload["summary"]["unresolved"]}
 
 
 # --- mode.abandoned ----------------------------------------------------------------
@@ -359,30 +359,3 @@ def test_pr_title_from_policy_overrides_generated_title(tmp_path):
     payload = _payload(result)
 
     assert payload["pr"]["title"] == "deps: weekly security"
-
-
-def test_unknown_severity_create_issue_false_suppresses_escalation(tmp_path):
-    result = _run_request(tmp_path, {"unknown_severity_policy": {"create_issue": False}})
-    payload = _payload(result)
-
-    rollup = payload["unknown_severity"]
-    assert rollup["create_issue"] is False
-    assert rollup["issue_number"] == 0
-    assert rollup["issue_request"] is None
-    assert any("disabled by policy" in w for w in payload["warnings"])
-
-
-def test_unknown_severity_settings_flow_into_issue_request(tmp_path):
-    result = _run_request(
-        tmp_path,
-        {"unknown_severity_policy": {"labels": ["team:secops"], "assignees": ["alice"], "owner": "@secops"}},
-    )
-    payload = _payload(result)
-
-    issue_request = payload["unknown_severity"]["issue_request"]
-    assert issue_request["policy"]["unknown_severity"] == {
-        "labels": ["team:secops"],
-        "assignees": ["alice"],
-        "owner": "@secops",
-    }
-    assert issue_request["packages"][0]["package"] == "vendor/legacy-lib"
