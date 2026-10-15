@@ -1,0 +1,7 @@
+# Runtime Python dependencies baked into the action Docker image.
+# Regenerate requirements.txt with:
+#   uv pip compile requirements.in --python-version 3.11 --generate-hashes --universal -o requirements.txt
+pyyaml
+# AI patch recovery helper
+openai==2.2.0
+httpx==0.28.1
