@@ -11,7 +11,11 @@ inputs:
     required: false
     default: "merge"
   required-checks:
-    description: "Comma-separated list of required status checks."
+    description: "Comma-separated list of required status checks. When empty, every status and check run on the PR head commit must succeed."
+    required: false
+    default: ""
+  sentinel-actor:
+    description: "GitHub login that must author the durable PR. Defaults to merge_policy.sentinel_actor, then the user the automerge token authenticates as."
     required: false
     default: ""
 branding:

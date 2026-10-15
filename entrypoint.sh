@@ -2426,11 +2426,24 @@ if isinstance(policy_data, dict):
 if git_actor_username and not git_actor_token_secret:
     git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
 
+# GitHub login that must author the durable PR. Empty means "the user the
+# automerge token authenticates as" (resolved at merge time).
+sentinel_actor = (
+    os.environ.get("INPUT_SENTINEL_ACTOR")
+    or os.environ.get("INPUT_SENTINEL-ACTOR")
+    or ""
+).strip()
+if not sentinel_actor and isinstance(merge_policy_block, dict):
+    policy_actor = merge_policy_block.get("sentinel_actor")
+    if isinstance(policy_actor, str) and policy_actor.strip():
+        sentinel_actor = policy_actor.strip()
+
 payload: Dict[str, Any] = {
     "repo": repo,
     "run_id": run_id,
     "policy_path": str(policy_path),
     "pr_number": 0,
+    "sentinel_actor": sentinel_actor or None,
     "branch_prefix": branch_prefix,
     "branch_name": branch_name,
     "branch_candidates": branch_candidates,
