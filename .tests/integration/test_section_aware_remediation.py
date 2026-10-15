@@ -161,6 +161,11 @@ mode:
   abandoned: report
 pr:
   base: main
+production:
+  branch: main
+runtime:
+  php:
+    version: '8.3'
 """.strip(),
         encoding="utf-8",
     )
