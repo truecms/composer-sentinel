@@ -160,6 +160,8 @@ ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
 
+from sentinel_proc import run_command  # type: ignore
+
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_BRANCH_PREFIX = "deps/"
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
@@ -223,7 +225,7 @@ def warning(message: str) -> None:
 
 
 def run(cmd: List[str], *, cwd: Path, check: bool = False, capture_output: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=str(cwd), check=check, capture_output=capture_output, text=True)
+    return run_command(cmd, cwd=str(cwd), check=check, capture_output=capture_output, text=True)
 
 
 def load_lock_versions(lock_path: Path) -> Dict[str, str]:
@@ -846,7 +848,7 @@ def perform_run() -> Outcome:
                 policy_data = minimal
         except Exception as exc:  # pragma: no cover
             try:
-                proc = subprocess.run(
+                proc = run_command(
                     ["yq", "-o=json", str(policy_path)],
                     capture_output=True,
                     text=True,
@@ -1167,7 +1169,7 @@ def perform_run() -> Outcome:
 
     def list_php_alternatives() -> List[str]:
         try:
-            proc = subprocess.run(
+            proc = run_command(
                 ["update-alternatives", "--list", "php"],
                 capture_output=True,
                 text=True,
@@ -1196,15 +1198,20 @@ def perform_run() -> Outcome:
             f"php{version_label}-mbstring",
             f"php{version_label}-intl",
         ]
-        notice(f"Attempting to install PHP {version_label} runtime")
+        warning(
+            f"PHP {version_label} is not bundled in the Composer Sentinel image; "
+            "falling back to a runtime apt-get install. This adds several minutes "
+            "and depends on third-party package mirrors. Pin runtime.php to a bundled "
+            "version (8.2, 8.3, 8.4) or set SENTINEL_SKIP_RUNTIME_INSTALL=1 to disable."
+        )
         try:
-            subprocess.run(
+            run_command(
                 ["apt-get", "update"],
                 check=True,
                 capture_output=True,
                 text=True,
             )
-            subprocess.run(
+            run_command(
                 ["apt-get", "install", "-y", "--no-install-recommends", *packages],
                 check=True,
                 capture_output=True,
@@ -1213,7 +1220,7 @@ def perform_run() -> Outcome:
             priority = int(major) * 10 + int(minor)
             alternative_path = f"/usr/bin/php{version_label}"
             if Path(alternative_path).exists():
-                subprocess.run(
+                run_command(
                     [
                         "update-alternatives",
                         "--install",
@@ -1278,7 +1285,7 @@ def perform_run() -> Outcome:
             desired_php = select_php_binary(php_requirement)
     if desired_php:
         try:
-            subprocess.run(
+            run_command(
                 ["update-alternatives", "--set", "php", desired_php],
                 check=True,
                 capture_output=True,
@@ -1287,7 +1294,7 @@ def perform_run() -> Outcome:
             notice(f"Switched PHP runtime to {desired_php} for Composer operations")
             runtime_info["binary"] = desired_php
             try:
-                version_proc = subprocess.run(
+                version_proc = run_command(
                     ["php", "--version"],
                     capture_output=True,
                     text=True,
@@ -1387,36 +1394,15 @@ def perform_run() -> Outcome:
                     )
             return parsed, proc
 
-        results, primary_proc = run_audit([])
+        # Audit composer.lock directly. Remediation runs with --no-install, so
+        # vendor/ (if present at all) never reflects the updated lockfile; one
+        # --locked call per phase is both cheaper and authoritative.
+        results, proc = run_audit(["--locked"])
         advisories.update(results)
-
-        vendor_installed = (workspace / "vendor" / "composer" / "installed.json").exists()
-        primary_stderr = (primary_proc.stderr or "").strip()
-
-        needs_locked = (
-            not advisories
-            or "No packages" in primary_stderr
-            or not vendor_installed
-        )
-
-        if needs_locked:
-            if "No packages" in primary_stderr or not vendor_installed:
-                notice(
-                    "composer audit reported no installed packages; retrying with --locked"
-                )
-            else:
-                notice(
-                    "composer audit returned no advisories; cross-checking with --locked"
-                )
-            locked_results, locked_proc = run_audit(["--locked"])
-            if locked_results:
-                advisories.update(locked_results)
-            else:
-                locked_stderr = (locked_proc.stderr or "").strip()
-                if "No packages" in locked_stderr:
-                    warning(
-                        "composer audit --locked also reported no packages; ensure composer.lock and vendors are present"
-                    )
+        if not results and "No packages" in (proc.stderr or ""):
+            warning(
+                "composer audit --locked reported no packages; ensure composer.lock is present and committed"
+            )
 
         return advisories
 
@@ -1520,6 +1506,7 @@ def perform_run() -> Outcome:
                 "require",
                 f"{package}:{target_version}",
                 "--update-with-all-dependencies",
+                "--no-install",
                 "--no-interaction",
                 "--no-progress",
                 "--no-scripts",
@@ -1637,6 +1624,7 @@ def perform_run() -> Outcome:
                 "composer",
                 "update",
                 "--with-all-dependencies",
+                "--no-install",
                 "--no-interaction",
                 "--no-progress",
                 "--no-scripts",

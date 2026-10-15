@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
 from uuid import UUID
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sentinel_proc import run_command  # type: ignore  # noqa: E402
+
 from .client import OpenAIClient
 from .composer import GuardrailViolation, build_composer_command_sequence
 from .logging import append_log_entry, resolve_log_path
@@ -620,7 +623,7 @@ def _run_composer_command(
     log_entries: List[Dict[str, Any]],
 ) -> bool:
     args = shlex.split(command)
-    completed = subprocess.run(
+    completed = run_command(
         args,
         cwd=workspace,
         capture_output=True,

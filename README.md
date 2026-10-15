@@ -329,6 +329,17 @@ When `self_update.enabled: true`, Sentinel emits tasks for `src/self_update.py` 
 3. Create a GitHub Release referencing the tag; optionally publish to the GitHub Marketplace for discoverability.
 4. Maintain a moving major tag (`v1`) so consumers can pin without adopting breaking changes.
 
+### Prebuilt action image
+The actions run `docker://ghcr.io/truecms/composer-sentinel:v2` instead of building the `Dockerfile` on every run. `.github/workflows/publish-image.yml` builds a multi-arch (`linux/amd64`, `linux/arm64`) image and pushes `vX.Y.Z` and the moving `vX` tag. It runs automatically after `release-tag.yml` creates a release, when a maintainer pushes a `vX.Y.Z` tag, or manually via `workflow_dispatch` with an existing tag. The GHCR package must be **public**: Docker action images are pulled before any step runs, so consumer workflows cannot log in first.
+
+Rollout order when changing the image reference: publish the image for the current release (`workflow_dispatch`), confirm `docker pull ghcr.io/truecms/composer-sentinel:v2` works anonymously, then merge the `action.yml` change and release.
+
+### Runtime limits
+- Composer runs with `--no-install`; only `composer.json` and `composer.lock` change, and `composer audit --locked` checks the lockfile once before and once after remediation. `vendor/` is never required.
+- Every external command has a timeout. AI patch recovery sessions use `SENTINEL_TIMEOUT_AI_RECOVERY` (default 1800s). Override the others with `SENTINEL_TIMEOUT_COMPOSER` (default 900s), `SENTINEL_TIMEOUT_GIT` (300s), `SENTINEL_TIMEOUT_APT` (600s) or `SENTINEL_TIMEOUT_DEFAULT` (120s); `0` disables a limit. A timed-out command is reported as a warning and treated as a failure (exit 124).
+- The image bundles PHP 8.2, 8.3 and 8.4. Any other `runtime.php.version` triggers a slow runtime `apt-get` install with a warning; set `SENTINEL_SKIP_RUNTIME_INSTALL=1` to disable it.
+- The example workflows set `timeout-minutes` and a `concurrency` group so overlapping scheduled runs queue instead of racing on the same branch.
+
 ## Security Hardening
 
 ### Breaking Change: `token_secret` Allowlist
