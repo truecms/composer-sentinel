@@ -2,6 +2,10 @@ name: "Composer Sentinel Automerge"
 description: "Automerge durable Composer Sentinel security pull requests."
 author: "truecms"
 inputs:
+  policy-validation:
+    description: "Policy schema validation mode: warn (annotate and continue) or error (fail the run). Defaults to SENTINEL_POLICY_VALIDATION, else warn."
+    required: false
+    default: ""
   production-branch:
     description: "Primary production branch name."
     required: false
