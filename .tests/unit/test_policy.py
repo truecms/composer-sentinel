@@ -175,3 +175,26 @@ def test_collect_renovate_signals_defaults_detect_renovate():
         branch_prefixes=settings["branch_prefixes"],
     )
     assert [pr["number"] for pr in signals["open_prs"]] == [5]
+
+
+def test_min_severity_considers_every_advisory_of_a_package():
+    advisories = {"vendor/a": {"advisory_id": "A-1", "severity": "low"}}
+    settings = {"mode": {"min_severity": "high"}}
+
+    kept, skipped = policy.filter_advisories(advisories, settings, {"vendor/a": ["low", "critical"]})
+    assert list(kept) == ["vendor/a"] and skipped == []
+
+    kept, skipped = policy.filter_advisories(advisories, settings, {"vendor/a": ["low", "medium"]})
+    assert kept == {} and "Highest severity 'medium'" in skipped[0]["justification"]
+
+
+def test_min_severity_prefers_nested_advisories_list():
+    advisories = {
+        "vendor/a": {
+            "advisory_id": "A-1",
+            "severity": "low",
+            "advisories": [{"severity": "low"}, {"severity": "critical"}],
+        }
+    }
+    kept, _ = policy.filter_advisories(advisories, {"mode": {"min_severity": "high"}})
+    assert list(kept) == ["vendor/a"]

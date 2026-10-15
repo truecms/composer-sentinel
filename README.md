@@ -67,12 +67,12 @@ mode:
                               #   `composer update` cannot fix an advisory; update: composer.lock only
   max_bump: patch             # max allowed bump (patch/minor/major)
   include_dev: false          # whether to include require-dev packages
-  min_severity: high          # low | medium | high | critical | unknown; lower advisories are skipped
+  min_severity: high          # low | medium | high | critical | unknown; packages whose highest advisory is lower are skipped
                               #   and listed under Policy Exclusions (unknown-severity advisories are always kept)
-  abandoned: report           # ignore | report (warning) | fail (warning + failed run)
+  abandoned: report           # ignore | report (warning) | fail (warning + failed run); overrides the project's audit.abandoned
 
 filters:
-  exclude_packages: []        # package names or globs (e.g. "drupal/*") never updated, even as parent targets
+  exclude_packages: []        # package names or globs (e.g. "drupal/*") never updated, even as parent targets or transitive dependencies
   only_packages: []           # when non-empty, only advisories for these packages are remediated
 
 pr:
