@@ -20,14 +20,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Checkout Composer Sentinel action
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           repository: truecms/composer-sentinel
+          # Recommended: pin to a full release commit SHA, e.g.
+          # ref: <40-char commit SHA of vX.Y.Z>  # vX.Y.Z
           ref: v1
           path: ./.github/actions/composer-sentinel
           token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}

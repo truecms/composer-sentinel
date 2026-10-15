@@ -61,7 +61,7 @@ log = json.loads(log_path.read_text(encoding="utf-8"))
 log.append(args)
 log_path.write_text(json.dumps(log), encoding="utf-8")
 
-if args == ["--version"]:
+if args and args[0] == "--version":
     print("Composer version 2.8.0")
     sys.exit(0)
 
@@ -161,6 +161,11 @@ mode:
   abandoned: report
 pr:
   base: main
+production:
+  branch: main
+runtime:
+  php:
+    version: '8.3'
 """.strip(),
         encoding="utf-8",
     )
