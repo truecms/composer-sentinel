@@ -65,10 +65,28 @@ jobs:
         with:
           ref: refs/tags/${{ steps.tag.outputs.version }}
           persist-credentials: false
+          fetch-depth: 0
 
-      - name: Resolve release commit
+      - name: Resolve release commit and major-tag promotion
         id: rev
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        shell: bash
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+          MAJOR: ${{ steps.tag.outputs.major }}
+        run: |
+          set -euo pipefail
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git fetch --quiet --force --tags origin
+          latest="$(git tag -l "${MAJOR}.*.*" --sort=-v:refname \
+            | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found = 1 }')"
+          # Only the newest release of a major may move the moving :vX image tag,
+          # so rebuilding an older release never rolls consumers back.
+          if [[ "$VERSION" == "$latest" ]]; then
+            echo "promote=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "promote=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$VERSION is not the latest ${MAJOR} release ($latest); :${MAJOR} is left unchanged"
+          fi
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -91,9 +109,7 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
-          tags: |
-            ${{ env.IMAGE }}:${{ steps.tag.outputs.version }}
-            ${{ env.IMAGE }}:${{ steps.tag.outputs.major }}
+          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.tag.outputs.version }}
@@ -109,3 +125,13 @@ jobs:
           set -euo pipefail
           docker run --rm --entrypoint bash "$REF" -lc \
             'php8.2 --version && php8.3 --version && php8.4 --version && composer --version && yq --version'
+
+      - name: Move major image tag
+        if: steps.rev.outputs.promote == 'true'
+        shell: bash
+        env:
+          SRC: ${{ env.IMAGE }}:${{ steps.tag.outputs.version }}
+          DST: ${{ env.IMAGE }}:${{ steps.tag.outputs.major }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$DST" "$SRC"
