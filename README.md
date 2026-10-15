@@ -327,7 +327,8 @@ git:
 
 ### Other Security Improvements (Non-Breaking)
 
-- **Token no longer embedded in git remote URLs** — credentials are now passed via `http.extraheader` to avoid leaking tokens in git config, process listings, and error messages.
+- **Token no longer embedded in git remote URLs** — credentials are passed to git through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` environment variables (never on the command line), failed git commands are logged as exit code plus redacted stderr, and the base64 auth value is registered with `::add-mask::`.
+- **Composer runs without credentials** — Composer commands run with `--no-plugins` and an environment stripped of `*_TOKEN`, `*_PASSWORD` and `*_SECRET` variables (`COMPOSER_AUTH` is kept).
 - **GITHUB_OUTPUT sanitisation** — newline characters are stripped from values written to `$GITHUB_OUTPUT` to prevent delimiter injection.
 - **PHP version validation** — the `runtime.php.version` value is validated against a strict digits-and-dots pattern before being used in package installation.
 - **Token passed via environment** — the null-severity-issue sync command no longer passes the GitHub token as a CLI argument (visible in `/proc`); it uses an environment variable instead.
