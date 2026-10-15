@@ -91,6 +91,13 @@ ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
 from security import is_allowed_token_env as _is_allowed_token_env, is_valid_repo  # type: ignore
+from automerge_guard import (  # type: ignore
+    evaluate_all_checks,
+    resolve_sentinel_actor,
+    select_durable_pull,
+    validate_changed_files,
+    validate_pull_identity,
+)
 
 SUCCESS_CHECK_CONCLUSIONS = {"success", "neutral", "skipped"}
 SUCCESS_STATUS_STATES = {"success"}
@@ -349,7 +356,8 @@ class GitHubAPI:
     def __init__(self, repo: str, token: str):
         self.repo = repo
         self.token = token
-        self.base_url = f"https://api.github.com/repos/{repo}"
+        self.api_root = resolve_api_root()
+        self.base_url = f"{self.api_root}/repos/{repo}"
 
     def _request(
         self,
@@ -359,13 +367,15 @@ class GitHubAPI:
         params: Optional[Dict[str, Any]] = None,
         data: Optional[Dict[str, Any]] = None,
         accept: Optional[str] = None,
+        absolute: bool = False,
     ) -> Tuple[int, Any]:
         query = ""
         if params:
             encoded = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
             if encoded:
                 query = f"?{encoded}"
-        url = f"{self.base_url}{path}{query}"
+        base = self.api_root if absolute else self.base_url
+        url = f"{base}{path}{query}"
         body = None
         if data is not None:
             body = json.dumps(data).encode("utf-8")
@@ -449,26 +459,31 @@ class GitHubAPI:
         per_page: int = 100,
         max_pages: int = 10,
     ) -> List[Dict[str, Any]]:
-        """Return the latest check runs for a commit, following pagination."""
         runs: List[Dict[str, Any]] = []
         for page in range(1, max_pages + 1):
-            params = {"filter": "latest", "per_page": per_page, "page": page}
+            params = {"per_page": per_page, "page": page, "filter": "latest"}
             _, data = self._request("GET", f"/commits/{sha}/check-runs", params=params)
             batch = data.get("check_runs") if isinstance(data, dict) else None
             if not isinstance(batch, list):
                 break
             runs.extend(batch)
-            total = data.get("total_count") if isinstance(data, dict) else None
+            total = data.get("total_count")
             if len(batch) < per_page or (isinstance(total, int) and len(runs) >= total):
                 break
+        else:
+            raise GitHubError(0, {"message": "Too many check runs to evaluate"})
         return runs
 
-    def merge_pull(self, number: int, method: str) -> Dict[str, Any]:
-        _, data = self._request(
-            "PUT",
-            f"/pulls/{number}/merge",
-            data={"merge_method": method},
-        )
+    def get_authenticated_user(self) -> Dict[str, Any]:
+        _, data = self._request("GET", "/user", absolute=True)
+        return data or {}
+
+    def merge_pull(self, number: int, method: str, sha: Optional[str] = None) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"merge_method": method}
+        if sha:
+            # GitHub rejects the merge if the head moved after we evaluated it.
+            body["sha"] = sha
+        _, data = self._request("PUT", f"/pulls/{number}/merge", data=body)
         return data or {}
 
     def update_pull_base(self, number: int, base: str) -> Dict[str, Any]:
@@ -522,33 +537,32 @@ def select_token(payload: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]
     return candidates[0]
 
 
+def resolve_api_root() -> str:
+    raw = (os.environ.get("GITHUB_API_URL") or "https://api.github.com").strip().rstrip("/")
+    parsed = urllib.parse.urlparse(raw)
+    local_hosts = {"127.0.0.1", "localhost", "::1"}
+    if parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in local_hosts):
+        return raw
+    log("warning", f"Ignoring unsupported GITHUB_API_URL '{raw}'")
+    return "https://api.github.com"
+
+
 def discover_pull_request(
     api: GitHubAPI,
     repo: str,
     pr_number: int,
     branch_candidates: List[str],
-    branch_prefix: Optional[str],
 ) -> Optional[Dict[str, Any]]:
-    owner = repo.split("/", 1)[0] if "/" in repo else repo
     if pr_number > 0:
         log("notice", f"Attempting to load PR #{pr_number}")
         return api.get_pull(pr_number)
-    for candidate in branch_candidates:
-        head_ref = f"{owner}:{candidate}"
-        pulls = api.list_open_pulls(head=head_ref, per_page=1, max_pages=1)
-        if pulls:
-            log("notice", f"Found PR via head ref {head_ref}")
-            return pulls[0]
-    pulls = api.list_open_pulls()
-    if branch_prefix:
-        for pull in pulls:
-            head_ref = (pull.get("head") or {}).get("ref")
-            if isinstance(head_ref, str) and head_ref.startswith(branch_prefix):
-                log("notice", f"Selected PR #{pull.get('number')} matching prefix '{branch_prefix}'")
-                return pull
-        log("notice", f"No open PR found matching prefix '{branch_prefix}'; skipping auto-selection")
-        return None
-    return pulls[0] if pulls else None
+    pull = select_durable_pull(api, repo, branch_candidates)
+    if pull:
+        head_ref = (pull.get("head") or {}).get("ref")
+        log("notice", f"Found durable PR #{pull.get('number')} on '{head_ref}'")
+    else:
+        log("notice", f"No open same-repository PR found for durable branches {branch_candidates}")
+    return pull
 
 
 def wait_for_mergeable(api: GitHubAPI, number: int, attempts: int = 5, delay: float = 1.0) -> Dict[str, Any]:
@@ -689,11 +703,11 @@ required_checks = normalise_string_list(payload.get("required_checks", []))
 checks_ok_flag = bool(payload.get("checks_ok", not required_checks))
 allow_merge = bool(payload.get("allow_merge", False))
 force_merge = bool(payload.get("force_merge", False))
-branch_prefix = payload.get("branch_prefix")
 branch_name = payload.get("branch_name")
 branch_candidates = normalise_string_list(payload.get("branch_candidates", []))
 production_branch = payload.get("production_branch")
 pr_base = payload.get("pr_base") or production_branch
+configured_actor = payload.get("sentinel_actor")
 
 if not branch_candidates and branch_name:
     branch_candidates = [branch_name]
@@ -864,7 +878,18 @@ if secret_name:
     log("notice", f"Using token from '{secret_name}' environment variable")
 endgroup()
 
-pr_data = discover_pull_request(api, repo, pr_number, branch_candidates, branch_prefix)
+sentinel_actor, actor_source = resolve_sentinel_actor(configured_actor, api, secret_name)
+if not sentinel_actor:
+    log(
+        "error",
+        "Unable to determine the Sentinel actor; set the 'sentinel-actor' input or git.actor.username.",
+    )
+    finalize(
+        {"result": "blocked", "reason": "Sentinel actor could not be determined."}
+    )
+log("notice", f"Sentinel actor: {sentinel_actor} ({actor_source})")
+
+pr_data = discover_pull_request(api, repo, pr_number, branch_candidates)
 if not pr_data:
     log("warning", "No open pull request found for durable branch.")
     finalize(
@@ -880,6 +905,11 @@ if not pr_number:
 
 capture_pr_metadata(pr_data)
 
+identity_problem = validate_pull_identity(pr_data, repo, branch_candidates, sentinel_actor)
+if identity_problem:
+    log("warning", f"Refusing to merge PR #{pr_number}: {identity_problem}")
+    finalize({"result": "blocked", "reason": identity_problem, "number": pr_number})
+
 html_url = pr_data.get("html_url")
 head = pr_data.get("head") or {}
 base = pr_data.get("base") or {}
@@ -889,6 +919,27 @@ base_ref = base.get("ref")
 log("notice", f"Evaluating PR #{pr_number} ({html_url or 'no url'})")
 log("notice", f"Head ref '{head_ref}' @ {head_sha}")
 log("notice", f"Base ref '{base_ref}'")
+
+def enforce_composer_only_files() -> None:
+    """Load the PR file list and refuse the merge unless only Composer files change."""
+    try:
+        files, truncated = api.list_pull_files(int(pr_number))
+        summary_state["files"] = files
+        summary_state["files_truncated"] = truncated
+        summary_state["files_error"] = None
+    except GitHubError as exc:
+        log("warning", f"Failed to load pull request files: {exc}")
+        summary_state["files_error"] = str(exc)
+        finalize(
+            {"result": "skipped", "reason": "Failed to load pull request files.", "number": pr_number}
+        )
+    files_problem = validate_changed_files(files, truncated)
+    if files_problem:
+        log("warning", f"Refusing to merge PR #{pr_number}: {files_problem}")
+        finalize({"result": "blocked", "reason": files_problem, "number": pr_number})
+
+
+enforce_composer_only_files()
 
 if pr_base and base_ref and pr_base != base_ref:
     group("Re-target Pull Request")
@@ -903,21 +954,17 @@ if pr_base and base_ref and pr_base != base_ref:
     base = pr_data.get("base") or {}
     base_ref = base.get("ref")
     capture_pr_metadata(pr_data)
+    if (pr_data.get("head") or {}).get("sha") != head_sha:
+        finalize(
+            {"result": "skipped", "reason": "Pull request head changed during retarget.", "number": pr_number}
+        )
+    # The diff is relative to the base, so a new base can bring in other files.
+    enforce_composer_only_files()
 
 pr_data = wait_for_mergeable(api, int(pr_number))
 mergeable_state = pr_data.get("mergeable_state")
 mergeable_flag = pr_data.get("mergeable")
 capture_pr_metadata(pr_data)
-
-if not summary_state.get("files"):
-    try:
-        files, truncated = api.list_pull_files(int(pr_number))
-        summary_state["files"] = files
-        summary_state["files_truncated"] = truncated
-        summary_state["files_error"] = None
-    except GitHubError as exc:
-        log("warning", f"Failed to load pull request files: {exc}")
-        summary_state["files_error"] = str(exc)
 
 if mergeable_flag is False:
     reason = f"Pull request mergeable_state='{mergeable_state}'" if mergeable_state else "Pull request not mergeable"
@@ -980,10 +1027,32 @@ if required_checks:
             }
         )
     endgroup()
+else:
+    group("Check Evaluation (all checks on head commit)")
+    try:
+        checks_ok, check_details, problems = evaluate_all_checks(api, head_sha)
+    except GitHubError as exc:
+        log("error", f"Failed to evaluate checks: {exc}")
+        endgroup()
+        finalize(
+            {"result": "skipped", "reason": "Failed to evaluate checks.", "number": pr_number}
+        )
+    summary_state["checks"] = check_details
+    for problem in problems:
+        log("warning", problem)
+    endgroup()
+    if not checks_ok:
+        finalize(
+            {
+                "result": "skipped",
+                "reason": "Checks on head commit are not all successful: " + "; ".join(problems[:3]),
+                "number": pr_number,
+            }
+        )
 
 group("Merge Attempt")
 try:
-    merge_response = api.merge_pull(int(pr_number), merge_method)
+    merge_response = api.merge_pull(int(pr_number), merge_method, sha=head_sha)
     merged = merge_response.get("merged")
     sha = merge_response.get("sha") or hashed_merge_sha(repo, run_id, int(pr_number), head_ref)
     if merged:

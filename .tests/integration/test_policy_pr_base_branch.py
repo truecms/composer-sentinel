@@ -104,6 +104,9 @@ def test_sentinel_respects_policy_pr_base(tmp_path):
                 "  base: renovate",
                 "production:",
                 "  branch: production",
+                "runtime:",
+                "  php:",
+                "    version: '8.3'",
             ]
         ),
         encoding="utf-8",
