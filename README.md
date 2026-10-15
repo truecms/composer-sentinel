@@ -134,14 +134,16 @@ Refer to `schemas/policy.schema.json` for the exhaustive list of fields. When `p
 
 ## Using Sentinel in Another Repository (Target Repository)
 1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).
-2. **Reference by tag** – use the moving `v1` tag for consumers; pin to a branch or commit SHA when testing changes:
+2. **Pin to a commit SHA (recommended)** – reference a release by its full commit SHA with the version in a trailing comment. A SHA is immutable, so a later push or a moved tag cannot change the code that runs with your write-capable token. Dependabot and Renovate understand this format and propose upgrades:
    ```yaml
+   # Recommended: immutable commit SHA of a release tag
+   uses: truecms/composer-sentinel/actions/sentinel@<40-char-commit-sha> # v1.2.3
+   # Convenience only: the moving major tag, which follows every tested release on its `<major>.x` branch
    uses: truecms/composer-sentinel/actions/sentinel@v1
-   # or pin to a branch while testing
+   # Testing a branch
    uses: truecms/composer-sentinel/actions/sentinel@001-implement-composer-sentinel
-   # or pin to an immutable commit
-   uses: truecms/composer-sentinel/actions/sentinel@<commit-sha>
    ```
+   Resolve the SHA for a release with `gh api repos/truecms/composer-sentinel/commits/v1.2.3 --jq .sha`. The same applies to the `ref:` input when checking the action out with `actions/checkout`, and to third-party actions such as `actions/checkout` itself.
 3. **Create workflows in the consumer repo**:
    - `.github/workflows/composer-sentinel.yml`
    - `.github/workflows/composer-sentinel-automerge.yml`
@@ -175,7 +177,7 @@ jobs:
       workflows: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 
@@ -226,7 +228,7 @@ jobs:
       workflows: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           token: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
 
@@ -325,9 +327,14 @@ When `self_update.enabled: true`, Sentinel emits tasks for `src/self_update.py` 
 
 ## Releasing & Versioning
 1. Run the full test suite and publish a release branch.
-2. Inspect remote tags (`git ls-remote --tags origin`) and choose the next available semantic version before creating it locally. Tag the Docker image with that version (e.g. `v1.0.2`) and push the tag.
+2. Push to the `<major>.x` branch (e.g. `1.x`). The `Tag Release` workflow runs only after the `Tests` workflow succeeds for that push. It then creates the next patch tag (e.g. `v1.0.2`) on the tested commit and moves the major tag (`v1`) to it. It is the only workflow that moves the major tag, and it skips commits that are no longer the branch tip. GitHub reads `workflow_run` workflows from the default branch, so the `main` copy of `release-tag.yml` gates every release branch.
 3. Create a GitHub Release referencing the tag; optionally publish to the GitHub Marketplace for discoverability.
-4. Maintain a moving major tag (`v1`) so consumers can pin without adopting breaking changes.
+4. Consumers should pin to the release commit SHA (see above); the moving `v1` tag remains available for convenience.
+
+### Build supply chain
+- Third-party actions in this repository are pinned to full commit SHAs with a `# vX.Y.Z` comment. Resolve new SHAs with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (dereference annotated tags via `git/tags/<sha>`).
+- The Docker base image is pinned by digest in `Dockerfile`; bump it deliberately.
+- Python dependencies are pinned with hashes in `requirements.txt` (image runtime) and `requirements-dev.txt` (Tests workflow) and installed with `--require-hashes`. Edit the matching `.in` file and regenerate with the `uv pip compile` command noted at its top.
 
 ## Security Hardening
 
