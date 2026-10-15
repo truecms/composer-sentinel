@@ -114,6 +114,15 @@ renovate_signals = payload.get("renovate_signals", {})
 pre_warnings = payload.get("warnings", []) if isinstance(payload.get("warnings"), list) else []
 parent_mappings = payload.get("parent_mappings", []) if isinstance(payload.get("parent_mappings"), list) else []
 
+warnings: list[str] = []
+for w in pre_warnings:
+    try:
+        text = str(w).strip()
+        if text:
+            warnings.append(text)
+    except Exception:
+        pass
+
 sync = payload.get("sync", {})
 policy_path_value = payload.get("policy_path")
 
@@ -237,6 +246,7 @@ def write_step_summary(response: Dict[str, Any]) -> None:
 
     resolved_entries = summary_block.get("resolved") or []
     skipped_entries = summary_block.get("skipped") or []
+    unresolved_items = summary_block.get("unresolved") or []
     dependency_updates = response.get("dependency_updates") or []
     unknown_rollup = response.get("unknown_severity") or {}
     unknown_items = unknown_rollup.get("items") or []
@@ -282,9 +292,14 @@ def write_step_summary(response: Dict[str, Any]) -> None:
         overview_rows.append(
             ("Policy exclusions", f"{count} advisory{'ies' if count != 1 else ''}")
         )
+    if unresolved_items:
+        count = len(unresolved_items)
+        overview_rows.append(
+            ("Unresolved advisories", f"{count} advisor{'ies' if count != 1 else 'y'}")
+        )
     if unknown_items:
         count = len(unknown_items)
-        detail = f"{count} advisory{'ies' if count != 1 else ''}"
+        detail = f"{count} advisor{'ies' if count != 1 else 'y'}"
         issue_number = unknown_rollup.get("issue_number")
         if issue_number:
             detail += f" (escalation #{issue_number})"
@@ -457,9 +472,10 @@ def write_step_summary(response: Dict[str, Any]) -> None:
             )
         summary_lines.append("\n")
 
-    if unknown_items:
+    manual_review_items = list(unresolved_items) + list(unknown_items)
+    if manual_review_items:
         summary_lines.append("### Manual Review Required\n\n")
-        for entry in unknown_items:
+        for entry in manual_review_items:
             package_display = escape_summary_cell(entry.get("package") or "n/a")
             advisory_cell = escape_summary_cell(format_advisory_link(entry))
             cve_cell = escape_summary_cell(format_cve_link(entry) or "n/a")
@@ -473,8 +489,9 @@ def write_step_summary(response: Dict[str, Any]) -> None:
             )
             drupal_risk = escape_summary_cell(entry.get("drupal_risk") or "n/a")
             notes_cell = escape_summary_cell(entry.get("notes") or "Needs review")
+            severity_cell = escape_summary_cell(entry.get("severity") or "unknown")
             summary_lines.append(
-                f"- {package_display}: {advisory_cell} ({cve_cell}) — recommended {recommended}; "
+                f"- {package_display}: {advisory_cell} ({cve_cell}) — severity {severity_cell}; recommended {recommended}; "
                 f"reported {reported_cell}; Drupal risk: {drupal_risk}; notes: {notes_cell}\n"
             )
         summary_lines.append("\n")
@@ -485,9 +502,15 @@ def write_step_summary(response: Dict[str, Any]) -> None:
         notes.append(
             f"{count} advisory{'ies' if count != 1 else ''} skipped per policy settings (see Policy Exclusions section)."
         )
+    if unresolved_items:
+        count = len(unresolved_items)
+        notes.append(
+            f"{count} advisor{'ies' if count != 1 else 'y'} remain unresolved after remediation "
+            "(see Manual Review Required section)."
+        )
     if unknown_items:
         count = len(unknown_items)
-        note = f"{count} advisory{'ies' if count != 1 else ''} require manual review"
+        note = f"{count} advisor{'ies' if count != 1 else 'y'} with unknown severity require manual review"
         issue_number = unknown_rollup.get("issue_number")
         if issue_number:
             note += f" (escalation #{issue_number})"
@@ -1031,11 +1054,14 @@ if isinstance(durable_pr_payload, dict):
         parsed_value = int(number_value.strip())
         pr_number_actual = parsed_value if parsed_value > 0 else None
 
-pr_number = pr_number_actual or int(hashlib.sha256(run_id.encode()).hexdigest()[:6], 16) % 9000 + 100
+# Only report a PR number that actually exists; never fabricate one.
+pr_number = pr_number_actual
 pr_url = durable_pr_payload.get("url")
 existing_title = durable_pr_payload.get("title") if isinstance(durable_pr_payload, dict) else None
 existing_pr_state = durable_pr_payload.get("status") if isinstance(durable_pr_payload, dict) else None
 skip_existing_pr = existing_pr_state in {"open", "existing", "skipped-existing-pr"}
+
+_SEVERITY_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unknown": 0}
 
 resolved_entries = []
 dependency_updates = []
@@ -1069,6 +1095,22 @@ for advisory in composer_audit.get("advisories", []):
             packagist_url = candidate_url.strip()
     if not packagist_url and package:
         packagist_url = f"https://packagist.org/packages/{package}"
+
+    existing_update = next(
+        (
+            item
+            for item in dependency_updates
+            if item.get("package") == package
+            and item.get("to_version") == to_version
+        ),
+        None,
+    )
+    if existing_update is not None:
+        if advisory_id and advisory_id not in existing_update["advisories"]:
+            existing_update["advisories"].append(advisory_id)
+        if _SEVERITY_RANK.get(severity, 0) > _SEVERITY_RANK.get(existing_update.get("severity"), 0):
+            existing_update["severity"] = severity
+        continue
 
     dependency_updates.append(
         {
@@ -1123,6 +1165,23 @@ skipped_entries = [
     for skipped in composer_audit.get("skipped", [])
 ]
 
+unresolved_entries = [
+    {
+        "package": item.get("package", ""),
+        "advisory_id": item.get("advisory_id", ""),
+        "notes": item.get("notes", "Needs review"),
+        "recommended": item.get("recommended_fix")
+        or item.get("recommended")
+        or "manual",
+        "cve": item.get("cve", ""),
+        "advisory_url": item.get("advisory_url", ""),
+        "reported_at": item.get("reported_at", ""),
+        "severity": item.get("severity", "unknown"),
+        "drupal_risk": item.get("drupal_risk", ""),
+    }
+    for item in composer_audit.get("unresolved", []) or []
+]
+
 unknown_entries = [
     {
         "package": item.get("package", ""),
@@ -1150,16 +1209,7 @@ except ModuleNotFoundError:
     render_pr = None
 
 sync_status = sync.get("status", "clean")
-warnings = []
 ai_patch_result: Optional[Dict[str, Any]] = None
-
-for w in pre_warnings:
-    try:
-        text = str(w).strip()
-        if text:
-            warnings.append(text)
-    except Exception:
-        pass
 
 base_branch_label = durable_pr_base or production_branch
 
@@ -1173,6 +1223,7 @@ if sync_status == "conflict":
     )
     resolved_entries = []
     skipped_entries = []
+    unresolved_entries = []
     unknown_entries = []
 elif sync_status == "fast-forward":
     annotations = [
@@ -1185,8 +1236,11 @@ else:
 if skipped_entries:
     annotations.append("Policy exclusions documented in summary and PR body")
 
-if unknown_entries:
-    warnings.append("Unknown severity advisories detected; escalation issue updated.")
+if unresolved_entries:
+    count = len(unresolved_entries)
+    warnings.append(
+        f"{count} advisor{'ies' if count != 1 else 'y'} remain unresolved after remediation; manual review required."
+    )
 
 # T020: Always-green residual handling — emit actionable warning summarizing
 # residual advisories (policy exclusions + unknown) with severity distribution.
@@ -1196,7 +1250,7 @@ def _norm_severity(value: Any) -> str:
     raw = value.strip().lower()
     return raw if raw in {"critical", "high", "medium", "low", "unknown"} else "unknown"
 
-residual_pool = list(skipped_entries) + list(unknown_entries)
+residual_pool = list(skipped_entries) + list(unresolved_entries) + list(unknown_entries)
 if residual_pool:
     sev_order = ["critical", "high", "medium", "low", "unknown"]
     counts = {k: 0 for k in sev_order}
@@ -1269,13 +1323,14 @@ if ai_warnings:
 if ai_patch_payload is not None:
     ai_patch_result = ai_patch_payload
 
-status = "updated" if (resolved_entries or skipped_entries or unknown_entries) else "unchanged"
+status = "updated" if (resolved_entries or skipped_entries or unresolved_entries or unknown_entries) else "unchanged"
 status_override = None
 if isinstance(durable_pr_payload, dict):
     status_override = durable_pr_payload.get("status")
 if skip_existing_pr:
     resolved_entries = []
     skipped_entries = []
+    unresolved_entries = []
     unknown_entries = []
     dependency_updates = []
     annotations.append("Existing durable PR detected; skipping remediation run")
@@ -1286,13 +1341,93 @@ if skip_existing_pr:
 elif status_override:
     status = status_override
 
-issue_number = 0
+def sync_unknown_severity_issue(entries: list) -> Optional[int]:
+    """Create or update the consolidated unknown-severity escalation issue.
+
+    Returns the real issue number, or None when the issue could not be
+    synced. A warning describing the outcome is always recorded.
+    """
+    count = len(entries)
+    prefix = f"{count} unknown severity advisor{'ies' if count != 1 else 'y'} detected"
+    script = src_dir / "null_severity_issue.sh" if src_dir else None
+    if not script or not script.exists():
+        warnings.append(f"{prefix}; escalation script unavailable, issue not updated.")
+        return None
+    if not repo or repo == "unknown/repo" or "/" not in repo:
+        warnings.append(f"{prefix}; repository unknown, escalation issue not updated.")
+        return None
+    token_value = resolve_pr_token(git_actor_payload)
+    if not token_value:
+        warnings.append(f"{prefix}; no GitHub token available, escalation issue not updated.")
+        return None
+
+    server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    gh_run_id = os.environ.get("GITHUB_RUN_ID")
+    issue_request = {
+        "run_id": run_id,
+        "timestamp": payload.get("timestamp"),
+        "packages": entries,
+        "policy": {},
+        "durable_pr": {"url": pr_url} if pr_url else {},
+        "action_url": f"{server_url}/{repo}/actions/runs/{gh_run_id}" if gh_run_id else None,
+    }
+    request_file = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            prefix="sentinel-unknown-severity-",
+            suffix=".json",
+            delete=False,
+            encoding="utf-8",
+        ) as handle:
+            handle.write(json.dumps(issue_request))
+            request_file = Path(handle.name)
+        completed = subprocess.run(
+            [str(script), "sync", "--request", str(request_file), "--repo", repo],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "GITHUB_TOKEN": token_value},
+        )
+    except OSError as exc:
+        warnings.append(f"{prefix}; failed to run escalation script ({exc}).")
+        return None
+    finally:
+        if request_file and request_file.exists():
+            request_file.unlink()
+
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip().splitlines()
+        reason = detail[-1][:160] if detail else f"exit {completed.returncode}"
+        warnings.append(f"{prefix}; escalation issue sync failed: {reason}")
+        return None
+
+    result: Dict[str, Any] = {}
+    for line in (completed.stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                result = json.loads(line)
+                break
+            except json.JSONDecodeError:
+                continue
+    number = result.get("issue_number")
+    if not isinstance(number, int) or number <= 0:
+        warnings.append(f"{prefix}; escalation issue sync returned no issue number.")
+        return None
+    action = "created" if result.get("status") == "created" else "updated"
+    warnings.append(f"{prefix}; escalation issue #{number} {action}.")
+    return number
+
+
+issue_number: Optional[int] = None
 if unknown_entries:
-    issue_number = int(hashlib.sha256((run_id + "issue").encode()).hexdigest()[:6], 16) % 9000 + 500
+    issue_number = sync_unknown_severity_issue(unknown_entries)
 
 summary = {
     "resolved": resolved_entries,
     "skipped": skipped_entries,
+    "unresolved": unresolved_entries,
     "annotations": annotations,
 }
 
@@ -1308,7 +1443,7 @@ if render_pr:
     pr_tables = render_pr.build_pr_tables(
         resolved_entries,
         skipped_entries,
-        unknown_entries,
+        list(unresolved_entries) + list(unknown_entries),
         dependency_updates,
     )
     pr_section = render_pr.render_run_section(
@@ -1363,6 +1498,11 @@ else:
             "Skipped advisories",
             skipped_entries,
             lambda entry: f"{entry['advisory_id']} ({entry.get('justification', '').strip() or 'pending justification'})",
+        ),
+        "unresolved": combine(
+            "Unresolved advisories",
+            unresolved_entries,
+            lambda entry: f"{entry['advisory_id']} ({entry['package']}, {entry.get('severity', 'unknown')})",
         ),
         "unknown": combine(
             "Unknown severity advisories",
