@@ -218,6 +218,42 @@ def extract_runtime_from_policy(path: Path) -> Optional[str]:
     return None
 
 
+def load_policy_block(path_value: Any, key: str) -> Dict[str, Any]:
+    if not isinstance(path_value, str) or not path_value.strip():
+        return {}
+    path = Path(path_value.strip())
+    if not path.exists():
+        return {}
+    try:
+        import yaml  # type: ignore
+
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except ModuleNotFoundError:
+        data = minimal_yaml_load(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # pragma: no cover - defensive
+        print(f"::warning::Failed to parse policy file {path}: {exc}", file=sys.stderr)
+        return {}
+    block = data.get(key) if isinstance(data, dict) else None
+    return block if isinstance(block, dict) else {}
+
+
+def _policy_string_list(value: Any) -> list:
+    if isinstance(value, str):
+        items = value.strip().strip("[]").split(",")
+        return [item.strip().strip("'\"") for item in items if item.strip().strip("'\"")]
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if isinstance(item, (str, int)) and str(item).strip()]
+    return []
+
+
+def _policy_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+        return value.strip().lower() == "true"
+    return default
+
+
 def escape_summary_cell(value: Any) -> str:
     text = "" if value is None else str(value)
     text = text.replace("\r", " ").replace("\n", " ").strip()
@@ -1012,6 +1048,10 @@ def sync_unknown_severity_issue(entries: list) -> Optional[int]:
     """
     count = len(entries)
     prefix = f"{count} unknown severity advisor{'ies' if count != 1 else 'y'} detected"
+    unknown_policy = load_policy_block(policy_path_value, "unknown_severity")
+    if not _policy_bool(unknown_policy.get("create_issue"), True):
+        warnings.append(f"{prefix}; escalation issue disabled by policy (unknown_severity.create_issue: false).")
+        return None
     script = src_dir / "null_severity_issue.sh" if src_dir else None
     if not script or not script.exists():
         warnings.append(f"{prefix}; escalation script unavailable, issue not updated.")
@@ -1030,7 +1070,13 @@ def sync_unknown_severity_issue(entries: list) -> Optional[int]:
         "run_id": run_id,
         "timestamp": payload.get("timestamp"),
         "packages": entries,
-        "policy": {},
+        "policy": {
+            "unknown_severity": {
+                "labels": _policy_string_list(unknown_policy.get("labels")),
+                "assignees": _policy_string_list(unknown_policy.get("assignees")),
+                "owner": str(unknown_policy.get("owner") or "").strip() or None,
+            }
+        },
         "durable_pr": {"url": pr_url} if pr_url else {},
         "action_url": f"{server_url}/{repo}/actions/runs/{gh_run_id}" if gh_run_id else None,
     }
