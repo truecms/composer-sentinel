@@ -17,9 +17,16 @@ permissions:
   pull-requests: write
   issues: write
 
+concurrency:
+  # Shared with the Composer Sentinel automerge/sentinel workflow: both touch the
+  # durable branch, so runs queue instead of racing on it.
+  group: composer-sentinel-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   sentinel:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
