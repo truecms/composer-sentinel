@@ -506,6 +506,7 @@ class Outcome:
     unknown: List[Dict]
     branch: str
     pr_base: str
+    pr_title: Optional[str]
     pr_number: Optional[int]
     pr_url: Optional[str]
     pr_status: str
@@ -521,6 +522,33 @@ class Outcome:
     force_auto_merge: bool
 
 
+SENTINEL_COMMIT_SUBJECT = "chore: apply composer security updates"
+
+
+def fetch_remote_branch(workspace: Path, branch: str) -> Optional[str]:
+    """Fetch ``branch`` into ``origin/<branch>`` and return its SHA (None if absent)."""
+    listing = run(
+        ["git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}"],
+        cwd=workspace,
+        capture_output=True,
+    )
+    if listing.returncode != 0 or not listing.stdout.strip():
+        return None
+    fetched = run(
+        ["git", "fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+        cwd=workspace,
+        capture_output=True,
+    )
+    if fetched.returncode != 0:
+        return None
+    sha = run(
+        ["git", "rev-parse", f"refs/remotes/origin/{branch}"],
+        cwd=workspace,
+        capture_output=True,
+    ).stdout.strip()
+    return sha or None
+
+
 def ensure_branch(
     workspace: Path,
     branch_name: str,
@@ -528,10 +556,23 @@ def ensure_branch(
     production_branch: str,
     repo: str,
     push_token: Optional[str] = None,
-) -> str:
+    reuse_existing: bool = True,
+) -> Tuple[str, str]:
+    """Check out the durable branch rebased onto the base branch.
+
+    Returns ``(sync_status, remote_sha)`` where ``remote_sha`` is the SHA the
+    remote durable branch pointed at when fetched ("" when it does not exist).
+    The SHA is used as the explicit ``--force-with-lease`` expectation.
+    When ``reuse_existing`` is False (no open durable PR), a leftover remote
+    branch is replaced by a fresh branch cut from the base.
+    """
     sync_status = "clean"
 
-    run(["git", "fetch", "origin", production_branch], cwd=workspace, check=True)
+    run(
+        ["git", "fetch", "origin", f"+refs/heads/{production_branch}:refs/remotes/origin/{production_branch}"],
+        cwd=workspace,
+        check=True,
+    )
 
     if base_branch != production_branch:
         base_remote = run(
@@ -554,39 +595,53 @@ def ensure_branch(
                     "Cannot create durable PR base branch because no push token is available"
                 )
                 raise SystemExit(68)
-            push_branch(workspace, repo, base_branch, push_token)
+            if not push_branch(workspace, repo, base_branch, push_token, expected_sha="", source=base_branch):
+                raise SystemExit(68)
             notice(
                 f"Created durable PR base branch '{base_branch}' from '{production_branch}'"
             )
-        run(["git", "fetch", "origin", base_branch], cwd=workspace, check=True)
-
-    existing = run(
-        ["git", "ls-remote", "--heads", "origin", branch_name],
-        cwd=workspace,
-        capture_output=True,
-    )
-    if existing.stdout.strip():
-        run(["git", "fetch", "origin", branch_name], cwd=workspace, check=True)
+        run(
+            ["git", "fetch", "origin", f"+refs/heads/{base_branch}:refs/remotes/origin/{base_branch}"],
+            cwd=workspace,
+            check=True,
+        )
+    rebase_target = f"origin/{base_branch}"
+    remote_sha = fetch_remote_branch(workspace, branch_name) or ""
+    if remote_sha and reuse_existing:
         run(
             ["git", "checkout", "-B", branch_name, f"origin/{branch_name}"],
             cwd=workspace,
             check=True,
         )
-        rebase_target = f"origin/{base_branch}"
-        rebased = run(["git", "rebase", rebase_target], cwd=workspace)
+        has_merge_base = run(
+            ["git", "merge-base", rebase_target, "HEAD"], cwd=workspace, capture_output=True
+        ).returncode == 0
+        if not has_merge_base:
+            shallow = run(
+                ["git", "rev-parse", "--is-shallow-repository"], cwd=workspace, capture_output=True
+            ).stdout.strip() == "true"
+            if shallow:
+                run(["git", "fetch", "--unshallow", "origin"], cwd=workspace, capture_output=True)
+        rebased = run(["git", "rebase", rebase_target], cwd=workspace, capture_output=True)
         if rebased.returncode != 0:
             warning(
-                "Rebase encountered conflicts; aborting rebase and marking conflict status"
+                f"Rebasing durable branch '{branch_name}' onto {rebase_target} failed; "
+                "rebuilding it from the base branch"
             )
-            run(["git", "rebase", "--abort"], cwd=workspace)
-            sync_status = "conflict"
+            run(["git", "rebase", "--abort"], cwd=workspace, capture_output=True)
+            run(
+                ["git", "checkout", "-B", branch_name, rebase_target],
+                cwd=workspace,
+                check=True,
+            )
+            sync_status = "rebuilt"
     else:
         run(
-            ["git", "checkout", "-B", branch_name, f"origin/{base_branch}"],
+            ["git", "checkout", "-B", branch_name, rebase_target],
             cwd=workspace,
             check=True,
         )
-    return sync_status
+    return sync_status, remote_sha
 
 
 def configure_git_identity(workspace: Path) -> None:
@@ -602,16 +657,79 @@ def configure_git_identity(workspace: Path) -> None:
     )
 
 
-def push_branch(workspace: Path, repo: str, branch: str, token: str) -> None:
+def push_branch(
+    workspace: Path,
+    repo: str,
+    branch: str,
+    token: str,
+    expected_sha: Optional[str] = None,
+    source: str = "HEAD",
+) -> bool:
+    """Force-push ``branch`` with an explicit lease; return False on failure.
+
+    ``expected_sha`` is the remote SHA the local branch was built from ("" means
+    the branch must not exist yet). When None, the remote branch is fetched
+    right before pushing so the lease always has a concrete expectation.
+    Failures are reported as warnings (never with the command line, which
+    carries the auth header) so the run stays green.
+    """
+    if expected_sha is None:
+        expected_sha = fetch_remote_branch(workspace, branch) or ""
     _auth_header = build_auth_header(token)
-    run([
+    result = run([
         "git",
         "-c", f"http.https://github.com/.extraheader={_auth_header}",
         "push",
-        "--force-with-lease",
+        f"--force-with-lease=refs/heads/{branch}:{expected_sha}",
         "origin",
-        branch,
-    ], cwd=workspace, check=True)
+        f"{source}:refs/heads/{branch}",
+    ], cwd=workspace, capture_output=True)
+    if result.returncode != 0:
+        warning(
+            f"Push of branch '{branch}' was rejected (git exit code {result.returncode}); "
+            "the remote branch may have changed during this run. It will be retried on the next run."
+        )
+        return False
+    return True
+
+
+def delete_remote_branches(workspace: Path, branches: List[str], keep: str, token: str) -> None:
+    _auth_header = build_auth_header(token)
+    for obsolete_branch in branches:
+        if obsolete_branch == keep:
+            continue
+        run(
+            [
+                "git",
+                "-c", f"http.https://github.com/.extraheader={_auth_header}",
+                "push", "origin", f":refs/heads/{obsolete_branch}",
+            ],
+            cwd=workspace,
+            capture_output=True,
+            check=False,
+        )
+        notice(f"Requested remote deletion of obsolete branch {obsolete_branch}")
+
+
+SEC_TITLE_PREFIX = "sec: "
+
+
+def build_durable_title(existing_title: Optional[str], resolved: List[Dict[str, Any]]) -> str:
+    """Merge package -> version entries from the existing PR title with new ones."""
+    entries: Dict[str, str] = {}
+    if existing_title and existing_title.lower().startswith(SEC_TITLE_PREFIX):
+        for chunk in existing_title[len(SEC_TITLE_PREFIX):].split(","):
+            package, sep, version = chunk.strip().partition(" -> ")
+            if sep and package.strip() and version.strip():
+                entries[package.strip()] = version.strip()
+    for item in resolved:
+        package = item.get("package")
+        version = item.get("target_version")
+        if package and version:
+            entries[str(package)] = str(version)
+    if not entries:
+        return "sec: security posture"
+    return SEC_TITLE_PREFIX + ", ".join(f"{pkg} -> {ver}" for pkg, ver in entries.items())
 
 
 def ensure_pr(
@@ -711,9 +829,17 @@ def maybe_create_configuration_upgrade_pr(
     current_ref = current_ref_raw if current_ref_raw and current_ref_raw != "HEAD" else None
 
     try:
-        run(["git", "fetch", "origin", base_branch], cwd=workspace, check=True)
+        run(
+            ["git", "fetch", "origin", f"+refs/heads/{base_branch}:refs/remotes/origin/{base_branch}"],
+            cwd=workspace,
+            check=True,
+        )
         if base_branch != production_branch:
-            run(["git", "fetch", "origin", production_branch], cwd=workspace, check=True)
+            run(
+                ["git", "fetch", "origin", f"+refs/heads/{production_branch}:refs/remotes/origin/{production_branch}"],
+                cwd=workspace,
+                check=True,
+            )
 
         run(
             [
@@ -760,7 +886,8 @@ def maybe_create_configuration_upgrade_pr(
         commit_message = "chore: rename composer sentinel policy file"
         run(["git", "commit", "-m", commit_message], cwd=workspace, check=True)
 
-        push_branch(workspace, repo, CONFIG_UPGRADE_BRANCH, token)
+        if not push_branch(workspace, repo, CONFIG_UPGRADE_BRANCH, token, expected_sha=""):
+            return
 
         checklist_items = [
             "- [ ] Verify workflows reference `.github/composer-sentinel-settings.yml`.",
@@ -1093,7 +1220,7 @@ def perform_run() -> Outcome:
             if pulls:
                 existing_pr_data = pulls[0]
                 notice(
-                    f"Detected existing durable PR #{existing_pr_data.get('number')} ({head_ref}); skipping remediation run"
+                    f"Detected existing durable PR #{existing_pr_data.get('number')} ({head_ref}); updating it in place"
                 )
         except GitHubError as exc:  # type: ignore[name-defined]
             warning(f"Failed to query existing durable PRs: {exc}")
@@ -1102,30 +1229,6 @@ def perform_run() -> Outcome:
             warning(
                 "Legacy Composer Sentinel policy detected but authentication token is unavailable; cannot open configuration upgrade PR"
             )
-
-    if existing_pr_data:
-        current_pr_number = existing_pr_data.get("number")
-        current_pr_url = existing_pr_data.get("html_url")
-        return Outcome(
-            resolved=[],
-            skipped=[],
-            unknown=[],
-            branch=branch_name,
-            pr_base=durable_base_branch,
-            pr_number=current_pr_number,
-            pr_url=current_pr_url,
-            pr_status="skipped-existing-pr",
-            sync_status="clean",
-            composer_version=None,
-            runtime=runtime_info,
-            production_branch=production_branch,
-            production_workflow_sync=workflow_sync_policy,
-            git_actor=git_actor_username,
-            git_actor_token_secret=git_actor_token_secret,
-            git_actor_token_present=bool(api_token),
-            allow_auto_merge=allow_auto_merge_policy,
-            force_auto_merge=force_auto_merge_policy,
-        )
 
     php_requirement = runtime_php_version
     php_requirement_source = "policy" if runtime_php_version else None
@@ -1325,18 +1428,54 @@ def perform_run() -> Outcome:
             )
             branches_to_delete.append(legacy_branch_candidate)
 
+    # Branches created by older releases that renamed the durable branch to
+    # <prefix><vendor>_<package>[_<version>][_<N>pkgs]. Only branches whose tip
+    # commit was authored by Sentinel are retired.
+    renamed_legacy_branches: List[str] = []
+    if client and (workspace / ".git").exists():
+        heads = run(
+            ["git", "ls-remote", "--heads", "origin", f"refs/heads/{branch_prefix}*"],
+            cwd=workspace,
+            capture_output=True,
+        )
+        renamed_pattern = re.compile(rf"^{re.escape(branch_prefix)}[A-Za-z0-9.-]+_[A-Za-z0-9._-]+$")
+        for line in (heads.stdout or "").splitlines():
+            sha, _, ref = line.partition("\t")
+            candidate = ref.strip()[len("refs/heads/"):]
+            if (
+                not candidate
+                or candidate in {branch_name, legacy_branch_candidate, CONFIG_UPGRADE_BRANCH}
+                or not renamed_pattern.match(candidate)
+            ):
+                continue
+            try:
+                commit = client.request("GET", f"/repos/{repo}/commits/{sha.strip()}").data or {}
+            except GitHubError as exc:  # type: ignore[name-defined]
+                warning(f"Could not inspect branch '{candidate}' (status {exc.status}); leaving it in place")
+                continue
+            message = str(((commit.get("commit") or {}).get("message")) or "")
+            if message.startswith(SENTINEL_COMMIT_SUBJECT):
+                notice(f"Found renamed legacy durable branch '{candidate}'; marking for retirement")
+                renamed_legacy_branches.append(candidate)
+
+    remote_branch_sha: Optional[str] = None
     if not (workspace / ".git").exists():
         warning("Workspace is not a git repository; skipping durable branch operations")
         sync_status = "detached"
     else:
-        sync_status = ensure_branch(
+        sync_status, remote_branch_sha = ensure_branch(
             workspace,
             branch_name,
             durable_base_branch,
             production_branch,
             repo,
             api_token,
+            reuse_existing=bool(existing_pr_data) or client is None,
         )
+        if existing_pr_data and not remote_branch_sha:
+            warning(
+                f"Durable PR #{existing_pr_data.get('number')} is open but branch '{branch_name}' was not found on the remote"
+            )
 
     if composer_json.exists():
         notice(f"composer.json located at {composer_json}")
@@ -1788,43 +1927,6 @@ def perform_run() -> Outcome:
     pr_url = None
     pr_status = "unchanged"
 
-    if resolved:
-        target_package = resolved[0].get("package") or primary_package_hint or repo_name or "dependency"
-        target_version = resolved[0].get("target_version") or versions_after.get(target_package, "")
-        component = sanitize_branch_component(target_package.replace("/", "_"))
-        if target_version:
-            component += f"_{sanitize_branch_component(target_version)}"
-        if len(resolved) > 1:
-            component += f"_{len(resolved)}pkgs"
-        desired_branch_name = f"{branch_prefix}{component}"
-        if desired_branch_name != branch_name:
-            notice(
-                f"Renaming durable branch from {branch_name} to {desired_branch_name}"
-            )
-            old_branch_name = branch_name
-            run(
-                ["git", "branch", "-m", branch_name, desired_branch_name],
-                cwd=workspace,
-                check=True,
-            )
-            branches_to_delete.append(old_branch_name)
-            branch_name = desired_branch_name
-    elif primary_package_hint:
-        component = sanitize_branch_component(primary_package_hint.replace("/", "_"))
-        desired_branch_name = f"{branch_prefix}{component}"
-        if desired_branch_name != branch_name:
-            notice(
-                f"Renaming durable branch from {branch_name} to {desired_branch_name}"
-            )
-            old_branch_name = branch_name
-            run(
-                ["git", "branch", "-m", branch_name, desired_branch_name],
-                cwd=workspace,
-                check=True,
-            )
-            branches_to_delete.append(old_branch_name)
-            branch_name = desired_branch_name
-
     preferred_push_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
     if not preferred_push_token:
         warning(
@@ -1833,6 +1935,13 @@ def perform_run() -> Outcome:
 
     actor_token_available = bool(git_actor_token_value)
 
+    durable_title: Optional[str] = None
+    if existing_pr_data:
+        pr_number = existing_pr_data.get("number")
+        pr_url = existing_pr_data.get("html_url")
+        durable_title = existing_pr_data.get("title") or None
+
+    pushed = False
     if resolved and sync_status not in {"conflict", "detached"}:
         diff = run(["git", "status", "--porcelain"], cwd=workspace, capture_output=True)
         status_output = diff.stdout.strip()
@@ -1842,73 +1951,67 @@ def perform_run() -> Outcome:
         if status_output:
             configure_git_identity(workspace)
             run(["git", "add", "composer.json", "composer.lock"], cwd=workspace)
-            run(["git", "commit", "-m", "chore: apply composer security updates"], cwd=workspace, check=True)
+            commit_lines = [SENTINEL_COMMIT_SUBJECT, ""] + [
+                f"- {item.get('package')} -> {item.get('target_version')} ({item.get('advisory_id')})"
+                for item in resolved
+            ]
+            run(["git", "commit", "-m", "\n".join(commit_lines)], cwd=workspace, check=True)
+            # Merge with entries already listed on the open PR unless the
+            # branch was rebuilt from base (old entries may be stale then).
+            title_seed = durable_title if sync_status != "rebuilt" else None
+            expected_title = build_durable_title(title_seed, resolved)
             if preferred_push_token:
-                push_branch(workspace, repo, branch_name, preferred_push_token)
-                client = GitHubClient(
-                    token=preferred_push_token,
-                    api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
-                )
-                # Compute expected durable PR title from resolved advisories
-                title_entries = [
-                    f"{item.get('package')} -> {item.get('target_version')}"
-                    for item in resolved
-                    if item.get('package') and item.get('target_version')
-                ]
-                expected_title = (
-                    ("sec: " + ", ".join(title_entries)) if title_entries else "sec: security posture"
-                )
-                pr = ensure_pr(
-                    client,
+                pushed = push_branch(
+                    workspace,
                     repo,
-                    owner,
                     branch_name,
-                    durable_base_branch,
-                    title=expected_title,
-                    body=None,
+                    preferred_push_token,
+                    expected_sha=remote_branch_sha,
                 )
-                pr_number = pr.get("number") if pr else None
-                pr_url = pr.get("html_url") if pr else None
-                _cleanup_header = build_auth_header(preferred_push_token)
-                for obsolete_branch in branches_to_delete:
-                    if obsolete_branch != branch_name:
-                        run(
-                            [
-                                "git",
-                                "-c", f"http.https://github.com/.extraheader={_cleanup_header}",
-                                "push", "origin", f":{obsolete_branch}",
-                            ],
-                            cwd=workspace,
-                            capture_output=True,
-                            check=False,
+                if pushed:
+                    client = GitHubClient(
+                        token=preferred_push_token,
+                        api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+                    )
+                    try:
+                        pr = ensure_pr(
+                            client,
+                            repo,
+                            owner,
+                            branch_name,
+                            durable_base_branch,
+                            title=expected_title,
+                            body=None,
                         )
-                        notice(
-                            f"Requested remote deletion of obsolete branch {obsolete_branch}"
-                        )
+                        pr_number = pr.get("number") if pr else None
+                        pr_url = pr.get("html_url") if pr else None
+                        if pr_number and pr.get("title") != expected_title:
+                            client.request(
+                                "PATCH",
+                                f"/repos/{repo}/pulls/{pr_number}",
+                                data={"title": expected_title},
+                            )
+                        durable_title = expected_title
+                    except GitHubError as exc:  # type: ignore[name-defined]
+                        warning(f"Failed to create or update durable PR (status {exc.status})")
+                    pr_status = "updated"
+                else:
+                    pr_status = "push-failed"
             else:
                 warning("Authentication token missing; unable to push durable branch")
-            pr_status = "updated"
+                durable_title = expected_title
+                pr_status = "updated"
         else:
             notice("No file changes detected; skipping commit and push")
-    elif branches_to_delete and (workspace / ".git").exists():
+
+    # Retire legacy branches once the stable branch carries the remediation,
+    # or when there is nothing left to remediate.
+    retire: List[str] = list(branches_to_delete)
+    if pushed or (not resolved and not remaining and sync_status not in {"conflict", "detached"}):
+        retire.extend(renamed_legacy_branches)
+    if retire and (workspace / ".git").exists() and pr_status != "push-failed":
         if preferred_push_token:
-            configure_git_identity(workspace)
-            _auth_header = build_auth_header(preferred_push_token)
-            for obsolete_branch in branches_to_delete:
-                if obsolete_branch != branch_name:
-                    run(
-                        [
-                            "git",
-                            "-c", f"http.https://github.com/.extraheader={_auth_header}",
-                            "push", "origin", f":{obsolete_branch}",
-                        ],
-                        cwd=workspace,
-                        capture_output=True,
-                        check=False,
-                    )
-                    notice(
-                        f"Requested remote deletion of obsolete branch {obsolete_branch}"
-                    )
+            delete_remote_branches(workspace, retire, branch_name, preferred_push_token)
         else:
             warning(
                 "Authentication token missing; unable to retire legacy durable branch(es)"
@@ -1920,6 +2023,7 @@ def perform_run() -> Outcome:
         unknown=unknown,
         branch=branch_name,
         pr_base=durable_base_branch,
+        pr_title=durable_title,
         pr_number=pr_number,
         pr_url=pr_url,
         pr_status=pr_status,
@@ -2168,6 +2272,7 @@ payload = {
         "number": outcome.pr_number,
         "url": outcome.pr_url,
         "status": outcome.pr_status,
+        "title": outcome.pr_title,
     },
 }
 
