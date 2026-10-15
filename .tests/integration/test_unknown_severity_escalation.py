@@ -102,3 +102,79 @@ echo '{{"status": "created", "issue_number": 4242}}'
     request = json.loads(record_path.read_text(encoding="utf-8"))
     assert [item["advisory_id"] for item in request["packages"]] == ["GHSA-1111-2222-3333"]
     assert repo_path.read_text(encoding="utf-8").strip() == "truecms/example"
+
+
+def _write_policy(tmp_path, body):
+    policy = tmp_path / "policy.yml"
+    policy.write_text(body, encoding="utf-8")
+    request = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    request["policy_path"] = str(policy)
+    request_path = tmp_path / "request.json"
+    request_path.write_text(json.dumps(request), encoding="utf-8")
+    return request_path
+
+
+def _stub_escalation(tmp_path):
+    src_copy = tmp_path / "src"
+    shutil.copytree(ROOT / "src", src_copy)
+    record_path = tmp_path / "escalation-request.json"
+    stub = src_copy / "null_severity_issue.sh"
+    stub.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+shift
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --request) cp "$2" "{record_path}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo '{{"status": "updated", "issue_number": 77}}'
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    return src_copy, record_path
+
+
+def test_unknown_severity_issue_respects_create_issue_false(tmp_path):
+    request_path = _write_policy(tmp_path, "unknown_severity:\n  create_issue: false\n")
+    src_copy, record_path = _stub_escalation(tmp_path)
+    env = _env_without_tokens(GITHUB_TOKEN="test-token", SENTINEL_SKIP_RUNTIME_INSTALL="1")
+    result = subprocess.run(
+        [str(src_copy / "sentinel.sh"), "--request", str(request_path), "--output", "json"],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload["unknown_severity"]["issue_number"] is None
+    assert not record_path.exists()
+    assert any("disabled by policy" in m for m in payload["warnings"]), payload["warnings"]
+
+
+def test_unknown_severity_issue_passes_policy_labels_and_owner(tmp_path):
+    request_path = _write_policy(
+        tmp_path,
+        "unknown_severity:\n"
+        "  create_issue: true\n"
+        "  labels: [triage, deps]\n"
+        "  assignees: [octocat]\n"
+        "  owner: \"@security-team\"\n",
+    )
+    src_copy, record_path = _stub_escalation(tmp_path)
+    env = _env_without_tokens(GITHUB_TOKEN="test-token", SENTINEL_SKIP_RUNTIME_INSTALL="1")
+    result = subprocess.run(
+        [str(src_copy / "sentinel.sh"), "--request", str(request_path), "--output", "json"],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload["unknown_severity"]["issue_number"] == 77
+    sent = json.loads(record_path.read_text(encoding="utf-8"))["policy"]["unknown_severity"]
+    assert sent == {"labels": ["triage", "deps"], "assignees": ["octocat"], "owner": "@security-team"}
