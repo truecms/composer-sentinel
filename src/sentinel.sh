@@ -113,6 +113,15 @@ renovate_signals = payload.get("renovate_signals", {})
 pre_warnings = payload.get("warnings", []) if isinstance(payload.get("warnings"), list) else []
 parent_mappings = payload.get("parent_mappings", []) if isinstance(payload.get("parent_mappings"), list) else []
 
+warnings: list[str] = []
+for w in pre_warnings:
+    try:
+        text = str(w).strip()
+        if text:
+            warnings.append(text)
+    except Exception:
+        pass
+
 sync = payload.get("sync", {})
 policy_path_value = payload.get("policy_path")
 
@@ -828,14 +837,6 @@ except ModuleNotFoundError:
     render_pr = None
 
 sync_status = sync.get("status", "clean")
-warnings = []
-for w in pre_warnings:
-    try:
-        text = str(w).strip()
-        if text:
-            warnings.append(text)
-    except Exception:
-        pass
 
 base_branch_label = durable_pr_base or production_branch
 
@@ -988,7 +989,7 @@ if render_pr:
         warnings=warnings,
     )
     # Only record a run section when this run changed the durable PR.
-    if pr_section and pr_number_actual and status not in {"unchanged", "push-failed"}:
+    if pr_section and pr_number_actual and status not in {"unchanged", "rebased", "push-failed"}:
         token_value = resolve_pr_token(git_actor_payload)
         if token_value:
             try:
