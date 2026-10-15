@@ -63,3 +63,17 @@ def test_run_command_explicit_none_disables_timeout(monkeypatch):
     assert seen["timeout"] is None
     sentinel_proc.run_command(["composer", "update"])
     assert seen["timeout"] == sentinel_proc.command_timeout(["composer", "update"])
+
+
+def test_ai_recovery_timeout_zero_is_unlimited(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, check, timeout, **kwargs):
+        seen["timeout"] = timeout
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setenv("SENTINEL_TIMEOUT_AI_RECOVERY", "0")
+    monkeypatch.setattr(sentinel_proc.subprocess, "run", fake_run)
+    assert sentinel_proc.ai_recovery_timeout() is None
+    sentinel_proc.run_command(["python3", "-m", "ai_patch_recovery"], timeout=sentinel_proc.ai_recovery_timeout())
+    assert seen["timeout"] is None
