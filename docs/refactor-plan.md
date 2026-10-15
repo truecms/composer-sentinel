@@ -30,18 +30,13 @@ earlier would conflict with every one of those fixes.
     which wraps PyYAML. A malformed policy file now gives `{}` (or the
     caller's existing error path) instead of a best-effort hand-parsed
     mapping.
-- **Bug fixed:** `src/sentinel.sh` crashed with a `NameError` when an existing
-  durable PR title had no `sec:` prefix. The warning was appended to
-  `warnings` before that list existed.
-
-### Known issue found in phase 1 (not fixed)
-
-`entrypoint.sh` builds the sentinel request at module level from
-`parent_mappings` and `warnings_list`. Both are local variables of
-`perform_run()`, so the `'x' in locals()` guards always fall back to `[]`.
-As a result, remediation warnings and parent-mapping rationale never reach
-the request. The lines are marked `# noqa: F821`. The fix is to return these
-values on `Outcome`, which belongs with the `perform_run()` split in phase 2.
+- **Regression test:** `src/sentinel.sh` used to crash with a `NameError`
+  when an existing durable PR title had no `sec:` prefix. That is fixed on
+  1.x, and `test_durable_pr_title_warning.py` now guards it.
+- **Undefined names caught:** the embedded-Python lint found two in the
+  request builder, `parent_mappings` and `warnings_list`. They made
+  remediation warnings silently empty. 1.x has since fixed both by carrying
+  the values on `Outcome`.
 
 ## Phase 2 (after #34 to #40 merge)
 
