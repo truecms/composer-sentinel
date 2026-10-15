@@ -1,0 +1,14 @@
+runtime:
+  php:
+    version: "8.2"
+pr:
+  branch_prefix: deps/
+mode:
+  max_bump: patch
+merge_policy:
+  allow_auto_merge: false
+  force: false
+production:
+  branch: main
+  workflow_sync: false
+

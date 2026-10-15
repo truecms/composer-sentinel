@@ -5,7 +5,8 @@ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 HOST_SRC_DIR="${SCRIPT_DIR}/src"
 CONTAINER_SRC_DIR="/workspace/src"
 if [[ -d "${CONTAINER_SRC_DIR}" ]]; then
-  export COMPOSER_SENTINEL_ROOT="$( cd "${CONTAINER_SRC_DIR}/.." && pwd )"
+  COMPOSER_SENTINEL_ROOT="$( cd "${CONTAINER_SRC_DIR}/.." && pwd )"
+  export COMPOSER_SENTINEL_ROOT
 else
   export COMPOSER_SENTINEL_ROOT="${SCRIPT_DIR}"
 fi
@@ -91,40 +92,7 @@ from remediation import (  # type: ignore
     resolve_remediation_targets as remediation_resolve_targets,
     select_target_version as remediation_select_target_version,
 )
-
-
-def _minimal_yaml_load(text: str) -> Dict[str, Any]:
-    root: Dict[str, Any] = {}
-    stack: List[Tuple[int, Dict[str, Any]]] = [(0, root)]
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        key, sep, value = stripped.partition(":")
-        if not sep:
-            continue
-        value = value.lstrip()
-        while stack and indent < stack[-1][0]:
-            stack.pop()
-        current = stack[-1][1]
-        if not value:
-            nested: Dict[str, Any] = {}
-            current[key] = nested
-            stack.append((indent + 2, nested))
-            continue
-        if (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")
-        ):
-            parsed: Any = value[1:-1]
-        else:
-            lowered = value.lower()
-            if lowered in {"true", "false"}:
-                parsed = lowered == "true"
-            else:
-                parsed = value
-        current[key] = parsed
-    return root
+from yaml_util import minimal_yaml_load  # type: ignore
 
 
 def _escape_workflow_cmd(value: str) -> str:
@@ -206,166 +174,6 @@ def load_root_requires(composer_json_path: Path) -> Tuple[Set[str], Set[str]]:
     return req, req_dev
 
 
-def build_revdep_graph(composer_lock_path: Path) -> Dict[str, Set[str]]:
-    """Build a reverse dependency graph from composer.lock (T005).
-
-    Returns a mapping: child_package -> {parent_packages} for packages listed in
-    composer.lock `packages` and `packages-dev`. Platform requirements are ignored.
-    """
-    graph: Dict[str, Set[str]] = {}
-    if not composer_lock_path.exists():
-        warning("composer.lock not found; reverse dependency graph unavailable (T005)")
-        return graph
-    try:
-        lock = json.loads(composer_lock_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        warning(f"Failed to parse composer.lock (T005): {exc}")
-        return graph
-
-    all_sections = []
-    for sec in ("packages", "packages-dev"):
-        items = lock.get(sec)
-        if isinstance(items, list):
-            all_sections.extend([p for p in items if isinstance(p, dict)])
-
-    # Known package names present in lock; used to filter platform requirements
-    present: Set[str] = set()
-    for pkg in all_sections:
-        name = pkg.get("name")
-        if isinstance(name, str) and name.strip():
-            present.add(name.strip().lower())
-
-    def add_edge(child: str, parent: str) -> None:
-        if child not in graph:
-            graph[child] = set()
-        graph[child].add(parent)
-
-    for pkg in all_sections:
-        parent_name_raw = pkg.get("name")
-        if not isinstance(parent_name_raw, str) or not parent_name_raw.strip():
-            continue
-        parent = parent_name_raw.strip().lower()
-
-        for req_field in ("require", "require-dev"):
-            reqs = pkg.get(req_field)
-            if not isinstance(reqs, dict):
-                continue
-            for dep_name_raw in reqs.keys():
-                if not isinstance(dep_name_raw, str):
-                    continue
-                dep = dep_name_raw.strip().lower()
-                if not dep or dep == "php" or dep.startswith("ext-") or dep.startswith("lib-"):
-                    continue
-                # Only add edges to packages actually present in lock
-                if dep in present:
-                    add_edge(dep, parent)
-
-    return graph
-
-
-def find_nearest_root_parent(
-    package: str,
-    revdep: Dict[str, Set[str]],
-    root_set: Set[str],
-) -> Optional[Tuple[str, int]]:
-    """Find the nearest root parent for `package` (T006).
-
-    Performs BFS over the reverse dependency graph until a parent in `root_set`
-    is found. Returns (root_parent_name, distance). If none found, returns None.
-    Names are compared case-insensitively using lower-case keys.
-    """
-    start = (package or "").strip().lower()
-    if not start:
-        return None
-    if start in root_set:
-        return (start, 0)
-
-    visited: Set[str] = {start}
-    frontier: List[Tuple[str, int]] = [(start, 0)]
-    while frontier:
-        node, dist = frontier.pop(0)
-        parents = revdep.get(node) or set()
-        for p in sorted(parents):  # sorted for determinism
-            if p in visited:
-                continue
-            if p in root_set:
-                return (p, dist + 1)
-            visited.add(p)
-            frontier.append((p, dist + 1))
-    return None
-
-
-def find_nearest_root_parents(
-    package: str,
-    revdep: Dict[str, Set[str]],
-    root_set: Set[str],
-) -> List[Tuple[str, int]]:
-    """Return all nearest root parents for a package with shared minimum distance.
-
-    Explores reverse dependencies breadth‑first and collects every root package
-    encountered at the first distance where a root is found. Results are sorted
-    by parent name for determinism.
-    """
-    start = (package or "").strip().lower()
-    if not start:
-        return []
-    if start in root_set:
-        return [(start, 0)]
-
-    visited: Set[str] = {start}
-    frontier: List[Tuple[str, int]] = [(start, 0)]
-    found: List[Tuple[str, int]] = []
-    min_dist: Optional[int] = None
-    while frontier:
-        node, dist = frontier.pop(0)
-        if min_dist is not None and dist > min_dist:
-            break
-        parents = revdep.get(node) or set()
-        for p in sorted(parents):
-            if p in visited:
-                continue
-            if p in root_set:
-                found.append((p, dist + 1))
-                min_dist = (dist + 1) if min_dist is None else min_dist
-            else:
-                frontier.append((p, dist + 1))
-            visited.add(p)
-    found.sort(key=lambda item: item[0])
-    return found
-
-
-def map_to_parent_targets(
-    package: str,
-    root_set: Set[str],
-    revdep: Dict[str, Set[str]],
-) -> List[str]:
-    """Map a vulnerable package to one or more parent update targets (T007).
-
-    Current heuristic (minimal, deterministic):
-    - If the package itself is a root requirement, target the package.
-    - Else, pick the nearest root parent via BFS (see T006). If found, target it.
-    - Else, fall back to the package itself to avoid global updates while still
-      attempting remediation. This keeps the run always-green and explicit.
-
-    Future work (T013) will enrich this with Drupal meta/bundle logic.
-    """
-    p = (package or "").strip().lower()
-    if not p:
-        return []
-    # T013: Drupal meta-package heuristic. When the project uses
-    # drupal/core-recommended at the root and a vulnerability is reported
-    # for drupal/core, target both core-recommended and core in that order.
-    if p == "drupal/core" and "drupal/core-recommended" in root_set:
-        return ["drupal/core-recommended", "drupal/core"]
-    if p in root_set:
-        return [p]
-    nearest = find_nearest_root_parent(p, revdep, root_set)
-    if nearest and nearest[0]:
-        return [nearest[0]]
-    # Fallback: update the vulnerable package explicitly
-    return [p]
-
-    # --- Deterministic sorting helpers (T002) ---
 def _norm(value: Any) -> str:
     text = "" if value is None else str(value)
     return text.strip().lower()
@@ -399,23 +207,6 @@ def sort_unknown_entries(entries: List[Dict[str, Any]]) -> None:
             _norm(e.get("cve")),
         )
     )
-
-def sort_parent_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Sort parent candidates deterministically.
-    Primary key: numeric distance asc (missing treated as large),
-    tie-breakers: name asc, type asc. Returns a new list.
-    """
-    def dist(c: Dict[str, Any]) -> int:
-        try:
-            return int(c.get("distance", 1_000_000))
-        except Exception:
-            return 1_000_000
-
-    return sorted(
-        candidates,
-        key=lambda c: (dist(c), _norm(c.get("name")), _norm(c.get("type"))),
-    )
-
 
 
 def package_advisories(package_entry: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -887,7 +678,7 @@ def perform_run() -> Outcome:
             if isinstance(loaded, dict):
                 policy_data = loaded
         except ModuleNotFoundError:
-            minimal = _minimal_yaml_load(policy_path.read_text(encoding="utf-8"))
+            minimal = minimal_yaml_load(policy_path.read_text(encoding="utf-8"))
             if isinstance(minimal, dict):
                 policy_data = minimal
         except Exception as exc:  # pragma: no cover
@@ -2376,6 +2167,7 @@ ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
 from security import is_allowed_token_env as _is_allowed_token_env, validate_repo as _validate_repo  # type: ignore
+from yaml_util import minimal_yaml_load  # type: ignore
 
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 DEFAULT_BRANCH_PREFIX = "deps/"
@@ -2383,39 +2175,6 @@ DEFAULT_BRANCH_COMPONENT = "composer-sentinel"
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
-
-
-def minimal_yaml_load(text: str) -> Dict[str, Any]:
-    root: Dict[str, Any] = {}
-    stack = [(0, root)]
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        key, sep, value = stripped.partition(":")
-        if not sep:
-            continue
-        value = value.lstrip()
-        while stack and indent < stack[-1][0]:
-            stack.pop()
-        current = stack[-1][1]
-        if not value:
-            nested: Dict[str, Any] = {}
-            current[key] = nested
-            stack.append((indent + 2, nested))
-            continue
-        if (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")):
-            parsed: Any = value[1:-1]
-        else:
-            lowered = value.lower()
-            if lowered in {"true", "false"}:
-                parsed = lowered == "true"
-            else:
-                parsed = value
-        current[key] = parsed
-    return root
 
 
 def load_policy(path: Path) -> Dict[str, Any]:
@@ -2652,44 +2411,12 @@ ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
 from security import is_allowed_token_env as _is_allowed_token_env, validate_repo as _validate_repo  # type: ignore
+from yaml_util import minimal_yaml_load  # type: ignore
 
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
-
-
-def minimal_yaml_load(text: str) -> Dict[str, Any]:
-    root: Dict[str, Any] = {}
-    stack = [(0, root)]
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        key, sep, value = stripped.partition(":")
-        if not sep:
-            continue
-        value = value.lstrip()
-        while stack and indent < stack[-1][0]:
-            stack.pop()
-        current = stack[-1][1]
-        if not value:
-            nested: Dict[str, Any] = {}
-            current[key] = nested
-            stack.append((indent + 2, nested))
-            continue
-        if (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")):
-            parsed: Any = value[1:-1]
-        else:
-            lowered = value.lower()
-            if lowered in {"true", "false"}:
-                parsed = lowered == "true"
-            else:
-                parsed = value
-        current[key] = parsed
-    return root
 
 
 def load_policy(path: Path) -> Dict[str, Any]:

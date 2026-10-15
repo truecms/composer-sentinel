@@ -41,7 +41,8 @@ def validate_pull_identity(
     sentinel_actor: str,
 ) -> Optional[str]:
     """Return a refusal reason, or None when the PR is the Sentinel durable PR."""
-    head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+    head_raw = pull.get("head")
+    head: Dict[str, Any] = head_raw if isinstance(head_raw, dict) else {}
     head_ref = head.get("ref")
     candidates = [c for c in branch_candidates if isinstance(c, str) and c]
     if not candidates:
@@ -70,7 +71,8 @@ def select_durable_pull(
             continue
         pulls = api.list_open_pulls(head=f"{owner}:{candidate}", per_page=100, max_pages=1)
         for pull in pulls or []:
-            head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+            head_raw = pull.get("head")
+            head: Dict[str, Any] = head_raw if isinstance(head_raw, dict) else {}
             if head.get("ref") != candidate:
                 continue
             if _lower(head_repo_full_name(pull)) != _lower(repo):
