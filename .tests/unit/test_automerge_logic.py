@@ -191,6 +191,6 @@ def test_checks_failing_status_blocks():
     assert not ok
 
 
-def test_checks_none_reported_blocks():
-    ok, _, problems = evaluate_all_checks(FakeAPI(), "abc")
-    assert not ok and problems
+def test_checks_none_reported_passes():
+    ok, details, problems = evaluate_all_checks(FakeAPI(status={"state": "pending", "statuses": []}), "abc")
+    assert ok and not details and not problems

@@ -124,6 +124,8 @@ def validate_changed_files(files: List[Dict[str, Any]], truncated: bool) -> Opti
 def evaluate_all_checks(api: Any, sha: str) -> Tuple[bool, List[Dict[str, str]], List[str]]:
     """Require combined status success (when statuses exist) and all check runs green.
 
+    When the commit reports no statuses and no check runs at all, it passes.
+
     Returns (ok, details, problems).
     """
     details: List[Dict[str, str]] = []
@@ -153,7 +155,6 @@ def evaluate_all_checks(api: Any, sha: str) -> Tuple[bool, List[Dict[str, str]],
         elif conclusion not in SUCCESS_CHECK_CONCLUSIONS:
             problems.append(f"Check run '{name}' concluded '{conclusion or 'unknown'}'")
 
-    if not statuses and not runs:
-        problems.append("No status checks or check runs reported on head commit")
-
+    # A head commit with no statuses and no check runs (repository without CI)
+    # is allowed through; anything reported must be green.
     return not problems, details, problems
