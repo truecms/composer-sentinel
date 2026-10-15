@@ -125,6 +125,7 @@ def build_require_command(package: str, version: str, section: Section) -> List[
         [
             f"{package}:{version}",
             "--update-with-all-dependencies",
+            "--no-install",
             "--no-interaction",
             "--no-progress",
             "--no-scripts",

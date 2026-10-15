@@ -259,6 +259,15 @@ def test_include_dev_false_skips_dev_advisories(tmp_path):
     assert [entry["package"] for entry in payload["summary"]["resolved"]] == ["vendor/runtime-root"]
     assert "phpunit/phpunit" not in json.dumps(payload)
 
+    calls = json.loads(log_path.read_text(encoding="utf-8"))
+    audits = [args for args in calls if args and args[0] == "audit"]
+    # One lockfile audit before and one after remediation; never a vendor/ audit.
+    assert len(audits) == 2
+    assert all("--locked" in args for args in audits)
+    for args in calls:
+        if args and args[0] in {"update", "require"}:
+            assert "--no-install" in args, args
+
 
 def test_include_dev_true_updates_runtime_and_dev_without_promoting_phpunit_to_require(tmp_path):
     workspace = _write_workspace(tmp_path, include_dev=True)
