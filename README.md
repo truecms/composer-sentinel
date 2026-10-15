@@ -1,6 +1,6 @@
 # Composer Sentinel
 
-Composer Sentinel is a Docker-based GitHub Action that performs security-only Composer remediations, maintains a durable security pull request, and keeps pipelines green by surfacing actionable warnings instead of failing workflows. The repository also ships an optional auto-merge entrypoint and self-update helper so security updates stay on track without human babysitting.
+Composer Sentinel is a Docker-based GitHub Action that performs security-only Composer remediations, maintains a durable security pull request, and keeps pipelines green by surfacing actionable warnings instead of failing workflows. The repository also ships an optional auto-merge entrypoint so security updates stay on track without human babysitting.
 
 ## Terminology
 - **Source Repository**: This project (`truecms/composer-sentinel`). It contains the Sentinel action code, Docker image, documentation, and governance artifacts.
@@ -10,10 +10,10 @@ Composer Sentinel is a Docker-based GitHub Action that performs security-only Co
 ## Why Sentinel?
 - **Security-only focus** – updates Composer dependencies only when advisories or abandoned packages are flagged.
 - **Durable security PR** – maintains a single branch (e.g. `deps/<repo>`) that is rebased from production before every lockfile change.
-- **Schema-first policy** – validates `.github/composer-sentinel-settings.yml` against a strict JSON schema to keep documentation and runtime aligned (Sentinel still reads the legacy `.github/composer-sentinel.yml` when the new file is absent).
-- **Always green workflows** – exits zero and emits `::warning::` annotations when manual follow-up is required (merge conflicts, policy exclusions, rate limits, etc.).
+- **Schema-first policy** – every entrypoint (`sentinel`, `automerge`, `sync`) validates `.github/composer-sentinel-settings.yml` against `schemas/policy.schema.json` before doing any work (Sentinel still reads the legacy `.github/composer-sentinel.yml` when the new file is absent).
+- **Always green workflows** – exits zero and emits `::warning::` annotations when manual follow-up is required (merge conflicts, policy exclusions, policy validation problems, rate limits, etc.). A missing sync workflow, `mode.abandoned: fail`, and invalid policies under `SENTINEL_POLICY_VALIDATION=error` are the exceptions and fail the run.
 - **Observability & traceability** – appends structured summaries to the durable PR and maintains a single "unknown severity" escalation issue.
-- **Automerge & self-update** – optional entrypoints merge the security PR when checks succeed and keep consumer workflows pinned to approved versions.
+- **Automerge** – an optional entrypoint merges the security PR when checks succeed.
 - **Runtime awareness** – detects the repository’s `config.platform.php` (or lockfile platform entry) and switches the container PHP binary before running `composer audit` so the audit mirrors production.
 
 ## Repository Layout
@@ -27,12 +27,10 @@ src/
   null_severity_issue.sh      # Manages consolidated unknown-severity issue
   render_pr.py                # Renders and updates durable PR body sections
   renovate_guard.sh           # Detects Renovate automation conflicts
-  self_update.py              # Keeps downstream workflows pinned to latest tag
+  policy.py                   # Policy accessors (filters, PR settings, guard, escalation)
   validate_policy.py          # Schema validation for policy YAML
 schemas/
   policy.schema.json          # Strict schema for `.github/composer-sentinel-settings.yml`
-templates/
-  pr_body.md.tmpl             # Append-only PR body template
 .tests/
   contract/                   # Bats contract suites for Sentinel/Automerge/Issue
   integration/                # Pytest integration scenarios and fixtures
@@ -54,40 +52,35 @@ templates/
 ## Prerequisites
 - GitHub repository with Composer-managed project and branch protection on your production branch (e.g. `main`).
 - GitHub Actions permissions to create/update PRs, issues, workflow files, and trigger downstream pipelines (`contents: write`, `pull_requests: write`, `issues: write`, `workflows: write`).
-- Secrets (Target Repository): `SENTINEL_GIT_NAME`, `SENTINEL_GIT_EMAIL`, `COMPOSER_SENTINEL_TOKEN`, and container registry credentials `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, plus either `SENTINEL_DOCKER_PASSWORD` or `SENTINEL_DOCKER_TOKEN`.
-- Secrets/variables (Source Repository): mirror the `SENTINEL_DOCKER_*` secrets so CI workflows that build/publish the Sentinel Docker image authenticate before pulling or pushing. Do **not** commit these credentials or store them in policy files.
-- Policy requires `runtime.php.version` in `.github/composer-sentinel-settings.yml`; declare the Composer runtime explicitly (e.g. `8.3`) so Sentinel installs/switches to the matching PHP minor before running Composer.
+- Secrets (Target Repository): `SENTINEL_GIT_NAME`, `SENTINEL_GIT_EMAIL`, `COMPOSER_SENTINEL_TOKEN`.
+- Policy requires `runtime.php.version` and `production.branch` in `.github/composer-sentinel-settings.yml`; declare the Composer runtime explicitly (e.g. `8.3`) so Sentinel installs/switches to the matching PHP minor before running Composer.
 
-## Container Registry Authentication
-Sentinel pulls its Docker image at runtime. To avoid anonymous registry limits and to support private registries:
-
-1. Create a registry user or PAT with the minimum required scopes (`read:packages` for GHCR; add `write:packages` for Source Repository CI that publishes images).
-2. Store credentials as GitHub Actions secrets named `SENTINEL_DOCKER_REGISTRY`, `SENTINEL_DOCKER_USERNAME`, and `SENTINEL_DOCKER_PASSWORD` (or `SENTINEL_DOCKER_TOKEN`). Add them to both the Source Repository and every Target Repository.
-3. Workflows must reference these secrets in the `env` block (examples below). Sentinel will perform `docker login` automatically during runtime.
-4. If credentials are missing, Sentinel will emit a warning (while continuing) so teams understand rate-limit risk.
-5. Never embed registry credentials inside `.github/composer-sentinel-settings.yml` or other committed files.
+## Container Image
+The actions use `runs.using: docker` with `image: ../../Dockerfile`, so the GitHub runner builds the Sentinel image from this repository's `Dockerfile` on every run. No registry credentials are needed to use the action, and the image itself does not contain a Docker CLI, so Sentinel never runs `docker login` inside the container. If the runner hits Docker Hub rate limits while pulling the `python:3.11-slim` base image, authenticate the runner before the Sentinel step (for example with `docker/login-action`).
 
 ## Policy Configuration
 Create `.github/composer-sentinel-settings.yml` in each consumer repository. Key sections include:
 
 ```yaml
 mode:
-  strategy: require           # require | update | lock-only
+  strategy: require           # require: may raise composer.json constraints via `composer require` when
+                              #   `composer update` cannot fix an advisory; update: composer.lock only
   max_bump: patch             # max allowed bump (patch/minor/major)
   include_dev: false          # whether to include require-dev packages
-  min_severity: high          # minimum advisory severity to act on
-  abandoned: report           # how to react to abandoned packages
+  min_severity: high          # low | medium | high | critical | unknown; packages whose highest advisory is lower are skipped
+                              #   and listed under Policy Exclusions (unknown-severity advisories are always kept)
+  abandoned: report           # ignore | report (warning) | fail (warning + failed run); overrides the project's audit.abandoned
 
 filters:
-  exclude_packages: []
-  only_packages: []
+  exclude_packages: []        # package names or globs (e.g. "drupal/*") never updated, even as parent targets or transitive dependencies
+  only_packages: []           # when non-empty, only advisories for these packages are remediated
 
 pr:
   branch_prefix: "deps/"
   base: renovate
-  title: "chore: composer security updates"
-  labels: ["security", "automated"]
-  draft: true
+  title: "chore: composer security updates"   # replaces the generated "sec: <pkg> -> <version>" title
+  labels: ["security", "automated"]          # applied when the durable PR is created
+  draft: true                                 # open the durable PR as a draft
 
 production:
   branch: main
@@ -124,21 +117,28 @@ merge_policy:
   # sentinel_actor: security-bot
 
 unknown_severity:
-  create_issue: true
-  labels: ["security", "priority: high", "composer-sentinel:unknown-severity"]
+  create_issue: true          # false: no escalation issue for unknown-severity advisories
+  labels: ["team:secops"]     # added to the default security / priority: high / tracking labels
   assignees: []
+  owner: "@secops"            # shown as "Required Owner" in the issue body
 
 renovate_guard:
-  mode: warn                  # off | warn | block
-
-self_update:
-  enabled: false
-  branch_prefix: "deps/update-action/"
-  workflow_glob: ".github/workflows/*.yml"
+  mode: warn                  # off | warn | block (block skips remediation while Renovate PRs are open)
+  labels_to_detect: ["renovate"]   # open PRs with any of these labels count as Renovate activity
+  branch_prefixes: ["renovate/"]   # open PRs whose head branch starts with one of these count too
 ```
-> ⚠️ Registry credentials (`SENTINEL_DOCKER_*`) stay in GitHub Actions secrets for both Source and Target repositories; never commit them or add them to policy files.
 
-Refer to `schemas/policy.schema.json` for the exhaustive list of fields. When `production.branch` differs from `pr.base`, include the provided template at `examples/workflows/composer-sentinel-sync.yml` (copy it into `.github/workflows/composer-sentinel-sync.yml` in your repository; the legacy `.github/workflows/sentinel-sync.yml` name remains supported) in your repository to sync the durable branch from production on a schedule. By default the sync action performs a merge (fast‑forward when possible); set `merge-strategy: ff-only` if you require a strict fast‑forward. The workflow exits early when both branches match. Sentinel fails fast with an explicit error when `production.workflow_sync: true` and the sync workflow is missing so that repositories do not drift from production. Set `merge_policy.force: true` when you need Sentinel’s auto-merge entrypoint to proceed even if `allow_auto_merge` is false (for example, on emergency remediation branches). The run fails fast (but exits zero) when validation errors are detected and prints actionable schema pointers.
+The `renovate-guard-mode` action input overrides `renovate_guard.mode` when set; otherwise the policy value is used (default `warn`).
+
+Refer to `schemas/policy.schema.json` for the exhaustive list of fields. Unknown keys are reported as validation problems. When `production.branch` differs from `pr.base`, include the provided template at `examples/workflows/composer-sentinel-sync.yml` (copy it into `.github/workflows/composer-sentinel-sync.yml` in your repository; the legacy `.github/workflows/sentinel-sync.yml` name remains supported) in your repository to sync the durable branch from production on a schedule. By default the sync action performs a merge (fast‑forward when possible); set `merge-strategy: ff-only` if you require a strict fast‑forward. The workflow exits early when both branches match. Sentinel fails fast with an explicit error when `production.workflow_sync: true` and the sync workflow is missing so that repositories do not drift from production. Set `merge_policy.force: true` when you need Sentinel’s auto-merge entrypoint to proceed even if `allow_auto_merge` is false (for example, on emergency remediation branches).
+
+### Policy validation
+Every entrypoint validates the policy before doing any work. The mode comes from the `policy-validation` action input, else the `SENTINEL_POLICY_VALIDATION` environment variable, else `warn`:
+
+- `warn` (default): one `::warning::Policy validation error at <path>: <message>` annotation per problem, plus a single notice that invalid policies will fail the run starting in the next minor/major release. The run continues; invalid or unknown values fall back to the defaults (for example, a missing `runtime.php.version` falls back to the PHP version in `composer.json`/`composer.lock`, and a missing `production.branch` falls back to `main`).
+- `error`: the same problems are emitted as `::error::` annotations and the run stops with exit code 78 before touching the repository.
+
+Keys removed in this release (`self_update`, `sync`, `runtime.php.extensions`, `mode.strategy: lock-only`) are reported as validation problems and otherwise ignored; `lock-only` behaves like the default `require` strategy.
 
 ## Using Sentinel in Another Repository (Target Repository)
 1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).
@@ -198,9 +198,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
           SENTINEL_GIT_NAME: "Security Bot"
           SENTINEL_GIT_EMAIL: "security-bot@example.com"
-          SENTINEL_DOCKER_REGISTRY: ${{ secrets.SENTINEL_DOCKER_REGISTRY }}
-          SENTINEL_DOCKER_USERNAME: ${{ secrets.SENTINEL_DOCKER_USERNAME }}
-          SENTINEL_DOCKER_PASSWORD: ${{ secrets.SENTINEL_DOCKER_PASSWORD }}
 ```
 
 ### Example Automerge Workflow
@@ -245,9 +242,6 @@ jobs:
         env:
           COMPOSER_SENTINEL_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.COMPOSER_SENTINEL_TOKEN }}
-          SENTINEL_DOCKER_REGISTRY: ${{ secrets.SENTINEL_DOCKER_REGISTRY }}
-          SENTINEL_DOCKER_USERNAME: ${{ secrets.SENTINEL_DOCKER_USERNAME }}
-          SENTINEL_DOCKER_PASSWORD: ${{ secrets.SENTINEL_DOCKER_PASSWORD }}
 ```
 
 ## Local & Pre-Release Testing
@@ -276,9 +270,6 @@ jobs:
 - **PR Body Append** – `render_pr.py update-pr` appends a new section for every run while preserving history and handles GitHub API retries/pagination.
 - **Unknown Severity Issue** – `null_severity_issue.sh sync` finds or creates a consolidated issue (`composer-sentinel:unknown-severity`) and supports a `--dry-run` preview mode.
 - **Annotations & Logs** – Sentinel emits annotations for branch sync status, policy exclusions, Renovate guard messaging, durable PR skip notices, and rate-limit warnings while keeping the workflow exit code zero.
-
-## Self-Update Workflow (Optional)
-When `self_update.enabled: true`, Sentinel emits tasks for `src/self_update.py` to keep downstream workflows pinned to the latest major tag. Combine with branch protection and the automerge entrypoint to keep the automation stack up to date automatically.
 
 ## Releasing & Versioning
 1. Run the full test suite and publish a release branch.

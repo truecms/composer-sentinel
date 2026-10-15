@@ -71,6 +71,7 @@ RUN curl -fsSLo /tmp/yq_linux_amd64 "https://github.com/mikefarah/yq/releases/do
 
 COPY entrypoint.sh /entrypoint.sh
 COPY src /workspace/src
+COPY schemas /workspace/schemas
 
 WORKDIR /workspace
 
