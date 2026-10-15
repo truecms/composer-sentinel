@@ -56,7 +56,7 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Set
@@ -75,7 +75,11 @@ CONFIG_UPGRADE_BRANCH = "sentinel/configuration-updgrade"
 from security import (  # type: ignore
     is_allowed_token_env as _is_allowed_token_env,
     validate_repo as _validate_repo,
-    build_auth_header,
+    composer_env as _composer_env,
+    describe_exception as _describe_exception,
+    describe_process_failure as _describe_process_failure,
+    git_push as _git_push,
+    mask_secret as _mask_secret,
 )
 from render_pr import GitHubClient, GitHubError  # type: ignore
 from composer_audit import parse_audit
@@ -84,6 +88,7 @@ from remediation import (  # type: ignore
     build_require_command as remediation_build_require_command,
     build_revdep_graph as remediation_build_revdep_graph,
     resolve_remediation_targets as remediation_resolve_targets,
+    select_target_version as remediation_select_target_version,
 )
 
 
@@ -134,7 +139,9 @@ def warning(message: str) -> None:
 
 
 def run(cmd: List[str], *, cwd: Path, check: bool = False, capture_output: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=str(cwd), check=check, capture_output=capture_output, text=True)
+    # Composer may run third-party plugin code: never hand it push/API tokens.
+    env = _composer_env() if cmd and cmd[0] == "composer" else None
+    return subprocess.run(cmd, cwd=str(cwd), check=check, capture_output=capture_output, text=True, env=env)
 
 
 def load_lock_versions(lock_path: Path) -> Dict[str, str]:
@@ -410,6 +417,26 @@ def sort_parent_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str, A
 
 
 
+def package_advisories(package_entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return every advisory parsed for a package (falls back to the entry)."""
+    items = package_entry.get("advisories") if isinstance(package_entry, dict) else None
+    if isinstance(items, list) and items:
+        return [item for item in items if isinstance(item, dict)]
+    return [package_entry] if isinstance(package_entry, dict) else []
+
+
+def advisory_report_fields(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Common reporting fields for a single advisory."""
+    return {
+        "advisory_id": entry.get("advisory_id") or "unknown-advisory",
+        "cve": entry.get("cve") or "",
+        "advisory_url": entry.get("advisory_url") or "",
+        "reported_at": entry.get("reported_at") or "",
+        "severity": entry.get("severity") or "unknown",
+        "drupal_risk": entry.get("drupal_risk") or "",
+    }
+
+
 @dataclass
 class Outcome:
     resolved: List[Dict]
@@ -431,6 +458,9 @@ class Outcome:
     git_actor_token_present: bool
     allow_auto_merge: bool
     force_auto_merge: bool
+    unresolved: List[Dict] = field(default_factory=list)
+    parent_mappings: List[Dict[str, Any]] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
 
 
 SENTINEL_COMMIT_SUBJECT = "chore: apply composer security updates"
@@ -553,23 +583,20 @@ def push_branch(
     ``expected_sha`` is the remote SHA the local branch was built from ("" means
     the branch must not exist yet). When None, the remote branch is fetched
     right before pushing so the lease always has a concrete expectation.
-    Failures are reported as warnings (never with the command line, which
-    carries the auth header) so the run stays green.
+    Failures are reported as warnings (never with the command line) so the
+    run stays green.
     """
     if expected_sha is None:
         expected_sha = fetch_remote_branch(workspace, branch) or ""
-    _auth_header = build_auth_header(token)
-    result = run([
-        "git",
-        "-c", f"http.https://github.com/.extraheader={_auth_header}",
-        "push",
-        f"--force-with-lease=refs/heads/{branch}:{expected_sha}",
-        "origin",
-        f"HEAD:refs/heads/{branch}",
-    ], cwd=workspace, capture_output=True)
+    # Credentials travel via GIT_CONFIG_* env vars, never argv (see #35).
+    result = _git_push(
+        [f"--force-with-lease=refs/heads/{branch}:{expected_sha}", "origin", f"HEAD:refs/heads/{branch}"],
+        token,
+        cwd=str(workspace),
+    )
     if result.returncode != 0:
         warning(
-            f"Push of branch '{branch}' was rejected (git exit code {result.returncode}); "
+            f"git push of {branch} failed ({_describe_process_failure(result.returncode, result.stderr, [token])}); "
             "the remote branch may have changed during this run. It will be retried on the next run."
         )
         return False
@@ -587,22 +614,17 @@ def delete_remote_branches(
 
     A branch that moved after inspection (or was never inspected) is kept.
     """
-    _auth_header = build_auth_header(token)
     for obsolete_branch in branches:
         expected_sha = inspected_shas.get(obsolete_branch)
         if obsolete_branch == keep or not expected_sha:
             continue
-        result = run(
+        result = _git_push(
             [
-                "git",
-                "-c", f"http.https://github.com/.extraheader={_auth_header}",
-                "push",
                 f"--force-with-lease=refs/heads/{obsolete_branch}:{expected_sha}",
                 "origin", f":refs/heads/{obsolete_branch}",
             ],
-            cwd=workspace,
-            capture_output=True,
-            check=False,
+            token,
+            cwd=str(workspace),
         )
         if result.returncode == 0:
             notice(f"Deleted obsolete branch {obsolete_branch}")
@@ -693,7 +715,7 @@ def maybe_create_configuration_upgrade_pr(
             capture_output=True,
         )
     except subprocess.CalledProcessError as exc:  # pragma: no cover
-        warning(f"Unable to inspect git status for configuration upgrade: {exc}")
+        warning(f"Unable to inspect git status for configuration upgrade: {_describe_exception(exc, [token])}")
         return
 
     uncommitted_lines = [line for line in status.stdout.splitlines() if line.strip()]
@@ -768,7 +790,7 @@ def maybe_create_configuration_upgrade_pr(
                 check=True,
             )
         except subprocess.CalledProcessError as exc:
-            warning(f"Failed to rename legacy policy file for configuration upgrade: {exc}")
+            warning(f"Failed to rename legacy policy file for configuration upgrade: {_describe_exception(exc, [token])}")
             return
 
         post_status = run(
@@ -823,13 +845,13 @@ def maybe_create_configuration_upgrade_pr(
             "Opened configuration upgrade PR to migrate Composer Sentinel policy file to .github/composer-sentinel-settings.yml"
         )
     except (subprocess.CalledProcessError, GitHubError) as exc:  # type: ignore[name-defined]
-        warning(f"Failed to prepare configuration upgrade PR: {exc}")
+        warning(f"Failed to prepare configuration upgrade PR: {_describe_exception(exc, [token])}")
     finally:
         target_ref = current_ref or base_branch
         try:
             run(["git", "checkout", target_ref], cwd=workspace, check=True)
         except subprocess.CalledProcessError as exc:  # pragma: no cover
-            warning(f"Failed to restore branch after configuration upgrade attempt: {exc}")
+            warning(f"Failed to restore branch after configuration upgrade attempt: {_describe_exception(exc, [token])}")
 
 
 def perform_run() -> Outcome:
@@ -1100,6 +1122,7 @@ def perform_run() -> Outcome:
     composer_lock = workspace / "composer.lock"
 
     api_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
+    _mask_secret(api_token)
     existing_pr_data: Optional[Dict[str, Any]] = None
     # True only when GitHub confirmed whether an open durable PR exists.
     pr_lookup_ok = False
@@ -1431,7 +1454,7 @@ def perform_run() -> Outcome:
         warning("Composer executable not available; audit skipped")
         composer_version = None
     else:
-        composer_version = run(["composer", "--version"], cwd=workspace, capture_output=True).stdout.strip()
+        composer_version = run(["composer", "--version", "--no-plugins"], cwd=workspace, capture_output=True).stdout.strip()
         notice(composer_version)
 
     def collect_audit_results() -> Dict[str, Dict[str, str]]:
@@ -1446,6 +1469,7 @@ def perform_run() -> Outcome:
                     "audit",
                     "--format=json",
                     "--no-interaction",
+                    "--no-plugins",
                     *extra_args,
                 ],
                 cwd=workspace,
@@ -1508,13 +1532,6 @@ def perform_run() -> Outcome:
 
         return advisories
 
-    def parse_semver(version: str) -> Optional[Tuple[int, int, int]]:
-        match = re.match(r"^(\d+)\.(\d+)\.(\d+)$", version)
-        if not match:
-            return None
-        major, minor, patch = match.groups()
-        return int(major), int(minor), int(patch)
-
     def fetch_available_versions(package: str) -> List[str]:
         proc = run(
             [
@@ -1523,6 +1540,7 @@ def perform_run() -> Outcome:
                 package,
                 "--all",
                 "--format=json",
+                "--no-plugins",
             ],
             cwd=workspace,
             capture_output=True,
@@ -1541,30 +1559,39 @@ def perform_run() -> Outcome:
             return []
 
     def select_target_version(
-        current_version: str, available_versions: List[str], max_bump: str
+        current_version: str,
+        available_versions: List[str],
+        max_bump: str,
+        advisory: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
-        current_semver = parse_semver(current_version)
-        if not current_semver:
-            return None
-        choices: List[Tuple[Tuple[int, int, int], str]] = []
-        for candidate in available_versions:
-            parsed = parse_semver(candidate)
-            if not parsed:
-                continue
-            if parsed <= current_semver:
-                continue
-            if max_bump == "patch" and (
-                parsed[0] != current_semver[0]
-                or parsed[1] != current_semver[1]
-            ):
-                continue
-            if max_bump == "minor" and parsed[0] != current_semver[0]:
-                continue
-            choices.append((parsed, candidate))
-        if not choices:
-            return None
-        choices.sort()
-        return choices[-1][1]
+        items = package_advisories(advisory or {})
+        return remediation_select_target_version(
+            current_version,
+            available_versions,
+            max_bump,
+            affected=[str(i.get("affected_versions") or "") for i in items if i.get("affected_versions")],
+            patched=[str(i.get("patched_versions") or "") for i in items if i.get("patched_versions")],
+        )
+
+    def skip_advisories(
+        package_name: str,
+        advisory: Dict[str, Any],
+        reason: str,
+        justification: str,
+        advisory_package: Optional[str] = None,
+    ) -> None:
+        for item in package_advisories(advisory):
+            skipped_advisory_keys.add(
+                (advisory_package or package_name, str(item.get("advisory_id") or "unknown-advisory"))
+            )
+            skipped.append(
+                {
+                    "package": package_name,
+                    **advisory_report_fields(item),
+                    "reason": reason,
+                    "justification": justification,
+                }
+            )
 
     def attempt_require_adjustment(
         target: Dict[str, str],
@@ -1577,18 +1604,11 @@ def perform_run() -> Outcome:
             warning(
                 f"Skipping fallback remediation for {target.get('advisory_package') or package}: target section is ambiguous"
             )
-            skipped.append(
-                {
-                    "package": target.get("advisory_package") or package,
-                    "advisory_id": advisory["advisory_id"],
-                    "cve": advisory.get("cve") or "",
-                    "advisory_url": advisory.get("advisory_url") or "",
-                    "reported_at": advisory.get("reported_at") or "",
-                    "severity": advisory.get("severity", "unknown"),
-                    "drupal_risk": advisory.get("drupal_risk") or "",
-                    "reason": "ambiguous-target",
-                    "justification": "No confident require/require-dev root target could be inferred",
-                }
+            skip_advisories(
+                target.get("advisory_package") or package,
+                advisory,
+                "ambiguous-target",
+                "No confident require/require-dev root target could be inferred",
             )
             return None
         if not current_version:
@@ -1602,25 +1622,25 @@ def perform_run() -> Outcome:
             else str(composer_requirements_dev.get(package, ""))
         )
         available_versions = fetch_available_versions(package)
+        advisory_package = str(target.get("advisory_package") or "").strip().lower()
+        # Advisory ranges describe the vulnerable package; they only apply
+        # when that package is the one being required.
         target_version = select_target_version(
-            current_version, available_versions, policy_max_bump
+            current_version,
+            available_versions,
+            policy_max_bump,
+            advisory if advisory_package in {"", package} else None,
         )
         if not target_version:
             warning(
                 f"No permissible upgrade found for {package} within max bump '{policy_max_bump}'"
             )
-            skipped.append(
-                {
-                    "package": package,
-                    "advisory_id": advisory["advisory_id"],
-                    "cve": advisory.get("cve") or "",
-                    "advisory_url": advisory.get("advisory_url") or "",
-                    "reported_at": advisory.get("reported_at") or "",
-                    "severity": advisory.get("severity", "unknown"),
-                    "drupal_risk": advisory.get("drupal_risk") or "",
-                    "reason": "pinned-version",
-                    "justification": f"Constraint '{existing_constraint}' prevents upgrade within {policy_max_bump} bump",
-                }
+            skip_advisories(
+                package,
+                advisory,
+                "pinned-version",
+                f"Constraint '{existing_constraint}' prevents a fixing upgrade within {policy_max_bump} bump",
+                advisory_package=target.get("advisory_package") or package,
             )
             return None
         notice(
@@ -1635,18 +1655,12 @@ def perform_run() -> Outcome:
             warning(
                 f"composer require for {package} failed (exit {require_proc.returncode}): {require_proc.stderr.strip()[:240]}"
             )
-            skipped.append(
-                {
-                    "package": package,
-                    "advisory_id": advisory["advisory_id"],
-                    "cve": advisory.get("cve") or "",
-                    "advisory_url": advisory.get("advisory_url") or "",
-                    "reported_at": advisory.get("reported_at") or "",
-                    "severity": advisory.get("severity", "unknown"),
-                    "drupal_risk": advisory.get("drupal_risk") or "",
-                    "reason": "require-failed",
-                    "justification": (require_proc.stderr or require_proc.stdout).strip()[:240],
-                }
+            skip_advisories(
+                package,
+                advisory,
+                "require-failed",
+                (require_proc.stderr or require_proc.stdout).strip()[:240],
+                advisory_package=target.get("advisory_package") or package,
             )
             return None
         notice(
@@ -1658,18 +1672,21 @@ def perform_run() -> Outcome:
 
     if vulnerabilities:
         for package, advisory in vulnerabilities.items():
-            notice(
-                f"Detected advisory {advisory['advisory_id']} for {package} (severity {advisory.get('severity', 'unknown')})"
-            )
+            for item in package_advisories(advisory):
+                notice(
+                    f"Detected advisory {item.get('advisory_id')} for {package} (severity {item.get('severity', 'unknown')})"
+                )
         primary_package_hint = sorted(vulnerabilities.keys())[0]
     else:
         notice("No composer advisories detected; nothing to remediate")
 
     resolved: List[Dict] = []
     skipped: List[Dict] = []
+    skipped_advisory_keys: Set[Tuple[str, str]] = set()
     initial_vulnerabilities = dict(vulnerabilities)
     remediation_targets_by_package: Dict[str, List[Dict[str, str]]] = {}
     warnings_list: List[str] = []
+    parent_mappings: List[Dict[str, Any]] = []
 
     if vulnerabilities and composer_path:
         # T007/T008: compute explicit update targets based on parent mapping
@@ -1682,7 +1699,6 @@ def perform_run() -> Outcome:
 
         target_set: Set[str] = set()
         mapping_log: List[str] = []
-        parent_mappings: List[Dict[str, Any]] = []
         for pkg in sorted(vulnerabilities.keys()):
             if parent_mode == "auto":
                 targets = remediation_resolve_targets(
@@ -1772,18 +1788,11 @@ def perform_run() -> Outcome:
                     f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()[:240]}"
                 )
                 for package, entry in vulnerabilities.items():
-                    skipped.append(
-                        {
-                            "package": package,
-                            "advisory_id": entry["advisory_id"],
-                            "cve": entry.get("cve") or "",
-                            "advisory_url": entry.get("advisory_url") or "",
-                            "reported_at": entry.get("reported_at") or "",
-                            "severity": entry.get("severity", "unknown"),
-                            "drupal_risk": entry.get("drupal_risk") or "",
-                            "reason": "update-failed",
-                            "justification": update_proc.stderr.strip()[:240],
-                        }
+                    skip_advisories(
+                        package,
+                        entry,
+                        "update-failed",
+                        update_proc.stderr.strip()[:240],
                     )
             else:
                 if update_proc.stdout:
@@ -1829,8 +1838,9 @@ def perform_run() -> Outcome:
                     target_package = target.get("target_package", "")
                     section = target.get("section", "")
                     current_version = versions_after.get(target_package) or versions_before.get(target_package)
+                    # Only advisories still reported drive the fallback.
                     updated = attempt_require_adjustment(
-                        target, advisory, current_version
+                        target, remaining.get(package) or advisory, current_version
                     )
                     if updated:
                         fallback_attempted = True
@@ -1852,15 +1862,28 @@ def perform_run() -> Outcome:
     else:
         notice("Composer audit reports no remaining advisories after remediation")
 
+    def remaining_ids(package: str) -> Set[str]:
+        return {
+            str(item.get("advisory_id") or "")
+            for item in package_advisories(remaining.get(package) or {})
+        }
+
     for package, entry in initial_vulnerabilities.items():
-        if any(item.get("package") == package for item in skipped):
+        still_open = remaining_ids(package) if package in remaining else set()
+        fixed_items = [
+            item
+            for item in package_advisories(entry)
+            if str(item.get("advisory_id") or "") not in still_open
+            and (package, str(item.get("advisory_id") or "")) not in skipped_advisory_keys
+        ]
+        if not fixed_items:
             continue
-        if package not in remaining:
-            initial_version = versions_before.get(package, "")
-            updated_version = versions_after.get(package, "")
-            remediation_targets = remediation_targets_by_package.get(package) or []
-            primary_target = remediation_targets[0] if remediation_targets else {}
-            target_pkg_name = primary_target.get("target_package", package)
+        initial_version = versions_before.get(package, "")
+        updated_version = versions_after.get(package, "")
+        remediation_targets = remediation_targets_by_package.get(package) or []
+        primary_target = remediation_targets[0] if remediation_targets else {}
+        target_pkg_name = primary_target.get("target_package", package)
+        for item in fixed_items:
             resolved.append(
                 {
                     "package": package,
@@ -1870,13 +1893,8 @@ def perform_run() -> Outcome:
                     "target_from_version": versions_before.get(target_pkg_name, ""),
                     "target_to_version": versions_after.get(target_pkg_name, ""),
                     "section": primary_target.get("section", "require"),
-                    "advisory_id": entry["advisory_id"],
-                    "cve": entry.get("cve") or "",
-                    "advisory_url": entry.get("advisory_url") or "",
-                    "reported_at": entry.get("reported_at") or "",
-                    "severity": entry.get("severity", "unknown"),
-                    "drupal_risk": entry.get("drupal_risk") or "",
-                    "notes": entry.get("title"),
+                    **advisory_report_fields(item),
+                    "notes": item.get("title"),
                 }
             )
 
@@ -1901,22 +1919,29 @@ def perform_run() -> Outcome:
             )
         )
 
+    # Advisories still reported after remediation. Those with a known
+    # severity are "unresolved"; only advisories whose severity could not be
+    # determined are "unknown" and escalated as such.
+    unresolved: List[Dict] = []
     unknown: List[Dict] = []
     for package, entry in remaining.items():
-        unknown.append(
-            {
+        for item in package_advisories(entry):
+            fields = advisory_report_fields(item)
+            if (package, fields["advisory_id"]) in skipped_advisory_keys:
+                continue
+            record = {
                 "package": package,
-                "advisory_id": entry["advisory_id"],
-                "cve": entry.get("cve") or "",
-                "advisory_url": entry.get("advisory_url") or "",
-                "reported_at": entry.get("reported_at") or "",
-                "severity": entry.get("severity", "unknown"),
-                "drupal_risk": entry.get("drupal_risk") or "",
-                "recommended_fix": entry.get("recommended") or "manual",
-                "notes": entry.get("title") or "Needs review",
+                "current_version": versions_after.get(package, ""),
+                **fields,
+                "recommended_fix": item.get("recommended") or "manual",
+                "notes": item.get("title") or "Needs review",
             }
-        )
+            if fields["severity"] == "unknown":
+                unknown.append(record)
+            else:
+                unresolved.append(record)
 
+    sort_unknown_entries(unresolved)
     sort_unknown_entries(unknown)
 
     pr_number = None
@@ -1924,6 +1949,7 @@ def perform_run() -> Outcome:
     pr_status = "unchanged"
 
     preferred_push_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
+    _mask_secret(preferred_push_token)
     if not preferred_push_token:
         warning(
             "No authentication token available for git pushes; durable PR may not be updated"
@@ -2043,6 +2069,9 @@ def perform_run() -> Outcome:
         resolved=resolved,
         skipped=skipped,
         unknown=unknown,
+        unresolved=unresolved,
+        parent_mappings=parent_mappings,
+        warnings=warnings_list,
         branch=branch_name,
         pr_base=durable_base_branch,
         pr_title=durable_title,
@@ -2112,6 +2141,7 @@ payload = {
     "composer_audit": {
         "advisories": outcome.resolved,
         "skipped": outcome.skipped,
+        "unresolved": outcome.unresolved,
         "unknown": outcome.unknown,
     },
     "runtime": outcome.runtime,
@@ -2126,9 +2156,9 @@ payload = {
         "force": outcome.force_auto_merge,
     },
     # T012: Parent mapping rationale for renderers/contracts
-    "parent_mappings": parent_mappings if 'parent_mappings' in locals() else [],
+    "parent_mappings": outcome.parent_mappings,
     # Propagate any actionable warnings captured during remediation
-    "warnings": warnings_list if 'warnings_list' in locals() else [],
+    "warnings": outcome.warnings,
     "renovate_guard_mode": (
         os.environ.get("INPUT_RENOVATE_GUARD_MODE")
         or os.environ.get("INPUT_RENOVATE-GUARD-MODE")
@@ -2390,11 +2420,24 @@ if isinstance(policy_data, dict):
 if git_actor_username and not git_actor_token_secret:
     git_actor_token_secret = DEFAULT_ACTOR_TOKEN_SECRET
 
+# GitHub login that must author the durable PR. Empty means "the user the
+# automerge token authenticates as" (resolved at merge time).
+sentinel_actor = (
+    os.environ.get("INPUT_SENTINEL_ACTOR")
+    or os.environ.get("INPUT_SENTINEL-ACTOR")
+    or ""
+).strip()
+if not sentinel_actor and isinstance(merge_policy_block, dict):
+    policy_actor = merge_policy_block.get("sentinel_actor")
+    if isinstance(policy_actor, str) and policy_actor.strip():
+        sentinel_actor = policy_actor.strip()
+
 payload: Dict[str, Any] = {
     "repo": repo,
     "run_id": run_id,
     "policy_path": str(policy_path),
     "pr_number": 0,
+    "sentinel_actor": sentinel_actor or None,
     "branch_prefix": branch_prefix,
     "branch_name": branch_name,
     "branch_candidates": branch_candidates,
