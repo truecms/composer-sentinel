@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Dict, Iterable
+from typing import Any, Dict, Iterable, List
 
-AdvisoryMap = Dict[str, Dict[str, str]]
+AdvisoryMap = Dict[str, Dict[str, Any]]
 
 _DRUPAL_RISK_PATTERN = re.compile(
     r"\b(highly critical|moderately critical|less critical|not critical|critical)\b",
@@ -111,7 +111,60 @@ def _derive_drupal_risk(title: str) -> str:
     return ''
 
 
+_SEVERITY_RANK = {
+    'critical': 4,
+    'high': 3,
+    'medium': 2,
+    'low': 1,
+    'unknown': 0,
+}
+
+
+def severity_rank(severity: object) -> int:
+    """Return a sortable rank for a normalised severity (higher is worse)."""
+    return _SEVERITY_RANK.get(str(severity or '').strip().lower(), 0)
+
+
+def _parse_entry(entry: Dict[str, object]) -> Dict[str, str]:
+    advisory_id = _coalesce(entry, 'advisoryId', 'cve', 'id') or 'unknown-advisory'
+    severity = _normalize_severity(_coalesce(entry, 'severity'))
+    title = _coalesce(entry, 'title', 'link')
+    recommended = _coalesce(
+        entry,
+        'patchedVersions',
+        'fixVersion',
+        'resolvedIn',
+        'affectedVersions',
+    )
+    reported_at = _coalesce(
+        entry,
+        'reportedAt',
+        'publishedAt',
+        'disclosureDate',
+        'date',
+    )
+    return {
+        'advisory_id': advisory_id,
+        'cve': _extract_cve(entry),
+        'advisory_url': _extract_advisory_url(entry),
+        'reported_at': reported_at,
+        'severity': severity,
+        'drupal_risk': _derive_drupal_risk(title) if severity == 'unknown' else '',
+        'title': title,
+        'recommended': recommended,
+        'affected_versions': _coalesce(entry, 'affectedVersions'),
+        'patched_versions': _coalesce(entry, 'patchedVersions', 'fixVersion', 'resolvedIn'),
+    }
+
+
 def parse_audit(raw: str) -> AdvisoryMap:
+    """Parse ``composer audit --format=json`` output.
+
+    Returns a map keyed by package. The top-level fields of each value
+    describe the highest-severity advisory for that package (the one the
+    run acts on); ``advisories`` lists every advisory reported for the
+    package, ordered by descending severity, so each can be reported.
+    """
     advisories: AdvisoryMap = {}
     if not raw:
         return advisories
@@ -125,41 +178,43 @@ def parse_audit(raw: str) -> AdvisoryMap:
         if not entries:
             continue
 
-        entry = next(_iter_entries(entries), None)
-        if not entry:
+        parsed: List[Dict[str, str]] = []
+        seen: set = set()
+        for entry in _iter_entries(entries):
+            item = _parse_entry(entry)
+            key = item['advisory_id']
+            if key != 'unknown-advisory' and key in seen:
+                continue
+            seen.add(key)
+            parsed.append(item)
+        if not parsed:
             continue
 
-        advisory_id = _coalesce(entry, 'advisoryId', 'cve', 'id') or 'unknown-advisory'
-        severity_raw = _coalesce(entry, 'severity')
-        severity = _normalize_severity(severity_raw)
-        title = _coalesce(entry, 'title', 'link')
-        recommended = _coalesce(
-            entry,
-            'patchedVersions',
-            'fixVersion',
-            'resolvedIn',
-            'affectedVersions',
-        )
-        advisory_url = _extract_advisory_url(entry)
-        reported_at = _coalesce(
-            entry,
-            'reportedAt',
-            'publishedAt',
-            'disclosureDate',
-            'date',
-        )
-        cve = _extract_cve(entry)
-        drupal_risk = _derive_drupal_risk(title) if severity == 'unknown' else ''
-
-        advisories[str(package)] = {
-            'advisory_id': advisory_id,
-            'cve': cve,
-            'advisory_url': advisory_url,
-            'reported_at': reported_at,
-            'severity': severity,
-            'drupal_risk': drupal_risk,
-            'title': title,
-            'recommended': recommended,
-        }
+        # Stable sort keeps the audit order for equal severities.
+        parsed.sort(key=lambda item: -severity_rank(item['severity']))
+        primary: Dict[str, object] = dict(parsed[0])
+        primary['advisories'] = parsed
+        advisories[str(package)] = primary
 
     return advisories
+
+
+def parse_abandoned(raw: str) -> Dict[str, str]:
+    """Return ``{package: replacement}`` from the ``abandoned`` block of audit JSON.
+
+    Replacement is an empty string when Composer suggests no package.
+    """
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    block = data.get('abandoned') if isinstance(data, dict) else None
+    if not isinstance(block, dict):
+        return {}
+    return {
+        str(package): (replacement.strip() if isinstance(replacement, str) else '')
+        for package, replacement in block.items()
+        if isinstance(package, str) and package.strip()
+    }
