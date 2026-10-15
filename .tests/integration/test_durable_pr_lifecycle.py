@@ -256,6 +256,12 @@ class Harness:
             "SENTINEL_SKIP_RUNTIME_INSTALL": "1",
             "SENTINEL_GIT_NAME": "Composer Sentinel",
             "SENTINEL_GIT_EMAIL": "bot@example.invalid",
+            # Like a fresh runner: no global git identity to fall back on.
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "user.useConfigOnly",
+            "GIT_CONFIG_VALUE_0": "true",
         }
         for key in ("COMPOSER_SENTINEL_TOKEN", "INPUT_POLICY_PATH", "INPUT_POLICY-PATH", "GITHUB_STEP_SUMMARY"):
             env.pop(key, None)

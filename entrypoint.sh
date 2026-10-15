@@ -622,6 +622,8 @@ def ensure_branch(
             ).stdout.strip() == "true"
             if shallow:
                 run(["git", "fetch", "--unshallow", "origin"], cwd=workspace, capture_output=True)
+        # Rebase writes commits, so it needs a committer identity on fresh runners.
+        configure_git_identity(workspace)
         rebased = run(["git", "rebase", rebase_target], cwd=workspace, capture_output=True)
         if rebased.returncode != 0:
             warning(
