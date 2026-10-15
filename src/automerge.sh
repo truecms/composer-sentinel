@@ -442,15 +442,26 @@ class GitHubAPI:
         _, data = self._request("GET", f"/commits/{sha}/status")
         return data or {}
 
-    def get_check_suites(self, sha: str) -> List[Dict[str, Any]]:
-        _, data = self._request("GET", f"/commits/{sha}/check-suites")
-        suites = data.get("check_suites") if isinstance(data, dict) else None
-        return suites or []
-
-    def get_check_runs_for_suite(self, suite_id: int) -> List[Dict[str, Any]]:
-        _, data = self._request("GET", f"/check-suites/{suite_id}/check-runs")
-        runs = data.get("check_runs") if isinstance(data, dict) else None
-        return runs or []
+    def list_check_runs(
+        self,
+        sha: str,
+        *,
+        per_page: int = 100,
+        max_pages: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """Return the latest check runs for a commit, following pagination."""
+        runs: List[Dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            params = {"filter": "latest", "per_page": per_page, "page": page}
+            _, data = self._request("GET", f"/commits/{sha}/check-runs", params=params)
+            batch = data.get("check_runs") if isinstance(data, dict) else None
+            if not isinstance(batch, list):
+                break
+            runs.extend(batch)
+            total = data.get("total_count") if isinstance(data, dict) else None
+            if len(batch) < per_page or (isinstance(total, int) and len(runs) >= total):
+                break
+        return runs
 
     def merge_pull(self, number: int, method: str) -> Dict[str, Any]:
         _, data = self._request(
@@ -570,16 +581,12 @@ def evaluate_required_checks(
         if isinstance(context, str) and isinstance(state, str):
             status_map[context] = state
     check_map: Dict[str, str] = {}
-    for suite in api.get_check_suites(sha):
-        suite_id = suite.get("id")
-        if not isinstance(suite_id, int):
-            continue
-        for run in api.get_check_runs_for_suite(suite_id):
-            name = run.get("name")
-            conclusion = run.get("conclusion")
-            status = run.get("status")
-            if isinstance(name, str):
-                check_map[name] = conclusion or status or "unknown"
+    for run in api.list_check_runs(sha):
+        name = run.get("name")
+        conclusion = run.get("conclusion")
+        status = run.get("status")
+        if isinstance(name, str):
+            check_map[name] = conclusion or status or "unknown"
     for check in required_checks:
         if check in check_map:
             outcome = check_map[check]

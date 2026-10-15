@@ -16,6 +16,9 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.prep.outputs.skip }}
+      next_tag: ${{ steps.prep.outputs.next_tag }}
 
     steps:
       - name: Checkout repository
@@ -104,3 +107,15 @@ jobs:
           MAJOR_TAG: ${{ steps.prep.outputs.major_tag }}
         run: |
           echo "Published $NEXT_TAG and moved $MAJOR_TAG"
+
+  # Tags pushed with GITHUB_TOKEN do not trigger other workflows, so publish the
+  # action image for the new release explicitly.
+  publish-image:
+    needs: publish
+    if: needs.publish.outputs.skip != 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      tag: ${{ needs.publish.outputs.next_tag }}

@@ -9,9 +9,15 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  # Queue overlapping runs instead of letting them race on the same branch.
+  group: ${{ github.workflow }}-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   sync-base:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

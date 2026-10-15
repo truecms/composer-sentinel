@@ -90,6 +90,7 @@ from typing import Any, Dict, Optional
 
 SRC_DIR = Path(os.environ.get("SENTINEL_SRC_DIR", Path(__file__).parent if "__file__" in dir() else "."))
 sys.path.insert(0, str(SRC_DIR))
+from sentinel_proc import run_command  # type: ignore
 from security import is_allowed_token_env as _is_allowed_token_env  # type: ignore
 
 if len(sys.argv) < 2:
@@ -509,7 +510,7 @@ def write_step_summary(response: Dict[str, Any]) -> None:
 
 def list_php_alternatives() -> list[str]:
     try:
-        proc = subprocess.run(
+        proc = run_command(
             ["update-alternatives", "--list", "php"],
             capture_output=True,
             text=True,
@@ -546,8 +547,15 @@ def install_php_runtime(version: str) -> bool:
                 file=sys.stderr,
             )
             return False
-        subprocess.run(["apt-get", "update"], check=True, capture_output=True, text=True)
-        subprocess.run(
+        print(
+            f"::warning::PHP {version_label} is not bundled in the Composer Sentinel image; "
+            "falling back to a runtime apt-get install. This adds several minutes and depends "
+            "on third-party package mirrors. Pin runtime.php to a bundled version (8.2, 8.3, 8.4) "
+            "or set SENTINEL_SKIP_RUNTIME_INSTALL=1 to disable.",
+            file=sys.stderr,
+        )
+        run_command(["apt-get", "update"], check=True, capture_output=True, text=True)
+        run_command(
             ["apt-get", "install", "-y", "--no-install-recommends", *packages],
             check=True,
             capture_output=True,
@@ -556,7 +564,7 @@ def install_php_runtime(version: str) -> bool:
         alternative_path = Path(f"/usr/bin/php{version_label}")
         if alternative_path.exists():
             priority = int(major) * 10 + int(minor)
-            subprocess.run(
+            run_command(
                 [
                     "update-alternatives",
                     "--install",
@@ -655,7 +663,7 @@ if requested_runtime:
                 desired_php = select_php_binary(requested_runtime, php_alternatives)
         if desired_php:
             try:
-                subprocess.run(
+                run_command(
                     ["update-alternatives", "--set", "php", desired_php],
                     check=True,
                     capture_output=True,
@@ -663,7 +671,7 @@ if requested_runtime:
                 )
                 runtime_info["binary"] = desired_php
                 try:
-                    version_proc = subprocess.run(
+                    version_proc = run_command(
                         ["php", "--version"],
                         capture_output=True,
                         text=True,
@@ -901,7 +909,7 @@ if guard_script and guard_script.exists():
         args = [str(guard_script), "check", "--mode", renovate_mode]
         if signals_path:
             args.extend(["--signals", str(signals_path)])
-        completed = subprocess.run(
+        completed = run_command(
             args,
             check=True,
             capture_output=True,

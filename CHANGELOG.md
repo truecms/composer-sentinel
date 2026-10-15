@@ -2,6 +2,15 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [Unreleased]
+### Changed
+- Actions now run the prebuilt `ghcr.io/truecms/composer-sentinel:v1` image, published by the new `publish-image.yml` workflow on each release, instead of rebuilding the Dockerfile per run.
+- `composer update` and `composer require` run with `--no-install`; `composer audit --locked` runs once per phase.
+- All subprocess calls have per-command timeouts (configurable via `SENTINEL_TIMEOUT_*`).
+- Automerge reads required checks from paginated `GET /commits/{sha}/check-runs` instead of one request per check suite.
+- Example workflows set `timeout-minutes` and a `concurrency` group.
+- Runtime `apt-get` PHP install now logs a warning.
+
 ## [1.0.27] - 2026-03-10
 ### Changed
 - Hardened Composer installer and yq binary downloads with signature and checksum verification.

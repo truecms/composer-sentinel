@@ -19,6 +19,6 @@ branding:
   color: "blue"
 runs:
   using: "docker"
-  image: "../../Dockerfile"
+  image: "docker://ghcr.io/truecms/composer-sentinel:v1"
   args:
     - "sync"
