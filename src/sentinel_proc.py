@@ -22,6 +22,9 @@ from typing import Any, Optional, Sequence
 
 TIMEOUT_EXIT_CODE = 124
 
+# Distinguishes "no timeout argument" from an explicit ``None`` (no limit).
+_UNSET: Any = object()
+
 DEFAULT_TIMEOUTS = {
     "composer": 900.0,
     "git": 300.0,
@@ -73,7 +76,7 @@ def run_command(
     cmd: Sequence[str],
     *,
     check: bool = False,
-    timeout: Optional[float] = None,
+    timeout: Any = _UNSET,
     **kwargs: Any,
 ) -> subprocess.CompletedProcess:
     """Run ``cmd`` with a timeout, mapping expiry onto the normal error paths.
@@ -82,7 +85,7 @@ def run_command(
     that exited with status 124: ``CalledProcessError`` when ``check`` is true,
     otherwise a ``CompletedProcess`` with that return code.
     """
-    effective = timeout if timeout is not None else command_timeout(cmd)
+    effective = command_timeout(cmd) if timeout is _UNSET else timeout
     try:
         return subprocess.run(list(cmd), check=check, timeout=effective, **kwargs)
     except subprocess.TimeoutExpired as exc:

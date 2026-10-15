@@ -49,3 +49,17 @@ def test_run_command_timeout_raises_when_check():
             text=True,
         )
     assert excinfo.value.returncode == sentinel_proc.TIMEOUT_EXIT_CODE
+
+
+def test_run_command_explicit_none_disables_timeout(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, check, timeout, **kwargs):
+        seen["timeout"] = timeout
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(sentinel_proc.subprocess, "run", fake_run)
+    sentinel_proc.run_command(["composer", "update"], timeout=None)
+    assert seen["timeout"] is None
+    sentinel_proc.run_command(["composer", "update"])
+    assert seen["timeout"] == sentinel_proc.command_timeout(["composer", "update"])
