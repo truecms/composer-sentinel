@@ -9,7 +9,7 @@ Composer Sentinel is a Docker-based GitHub Action that performs security-only Co
 
 ## Why Sentinel?
 - **Security-only focus** – updates Composer dependencies only when advisories or abandoned packages are flagged.
-- **Durable security PR** – maintains a single branch (e.g. `deps/<repo>`) that is rebased from production before every lockfile change.
+- **Durable security PR** – maintains one stable branch (`deps/composer-sentinel`, using the configured prefix) and one PR; later runs rebase it onto the base branch and update it in place, adding new fixes as new commits.
 - **Schema-first policy** – every entrypoint (`sentinel`, `automerge`, `sync`) validates `.github/composer-sentinel-settings.yml` against `schemas/policy.schema.json` before doing any work (Sentinel still reads the legacy `.github/composer-sentinel.yml` when the new file is absent).
 - **Always green workflows** – exits zero and emits `::warning::` annotations when manual follow-up is required (merge conflicts, policy exclusions, policy validation problems, rate limits, etc.). A missing sync workflow, `mode.abandoned: fail`, and invalid policies under `SENTINEL_POLICY_VALIDATION=error` are the exceptions and fail the run.
 - **Observability & traceability** – appends structured summaries to the durable PR and maintains a single "unknown severity" escalation issue.
