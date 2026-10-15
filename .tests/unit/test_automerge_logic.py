@@ -1,7 +1,6 @@
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-import pytest
 
 # Ensure current directory is in sys.path for importing local modules
 current_dir = Path(__file__).parent
