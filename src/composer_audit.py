@@ -197,3 +197,24 @@ def parse_audit(raw: str) -> AdvisoryMap:
         advisories[str(package)] = primary
 
     return advisories
+
+
+def parse_abandoned(raw: str) -> Dict[str, str]:
+    """Return ``{package: replacement}`` from the ``abandoned`` block of audit JSON.
+
+    Replacement is an empty string when Composer suggests no package.
+    """
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    block = data.get('abandoned') if isinstance(data, dict) else None
+    if not isinstance(block, dict):
+        return {}
+    return {
+        str(package): (replacement.strip() if isinstance(replacement, str) else '')
+        for package, replacement in block.items()
+        if isinstance(package, str) and package.strip()
+    }
