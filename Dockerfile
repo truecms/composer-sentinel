@@ -54,7 +54,7 @@ RUN curl -fsSLo /tmp/composer-setup.php https://getcomposer.org/installer \
     && rm -f /tmp/composer-setup.php /tmp/composer-setup.sig \
     && composer --version
 
-RUN pip install --no-cache-dir pyyaml
+RUN pip install --no-cache-dir pyyaml==6.0.2 jsonschema==4.23.0
 
 RUN curl -fsSLo /tmp/yq_linux_amd64 "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
     && curl -fsSLo /tmp/yq_checksums "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums" \
@@ -68,6 +68,7 @@ RUN curl -fsSLo /tmp/yq_linux_amd64 "https://github.com/mikefarah/yq/releases/do
 
 COPY entrypoint.sh /entrypoint.sh
 COPY src /workspace/src
+COPY schemas /workspace/schemas
 
 WORKDIR /workspace
 

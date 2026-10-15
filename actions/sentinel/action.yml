@@ -10,14 +10,10 @@ inputs:
     description: "Branch to sync before applying updates."
     required: false
     default: ""
-  allow-self-update:
-    description: "Allow self-update workflow adjustments during the run."
-    required: false
-    default: "false"
   renovate-guard-mode:
-    description: "Renovate guard mode (off, warn, block)."
+    description: "Renovate guard mode (off, warn, block). Overrides renovate_guard.mode from the policy when set; defaults to the policy value, else warn."
     required: false
-    default: "warn"
+    default: ""
 branding:
   icon: "shield"
   color: "blue"
