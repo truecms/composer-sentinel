@@ -41,17 +41,30 @@ if args[:1] == ["show"]:
 lock = json.loads(lock_path.read_text())
 versions = {p["name"]: p["version"] for p in lock["packages"]}
 if args[:1] == ["audit"]:
-    severities = {"vendor/high-a": "high", "vendor/low-b": "low", "vendor/pinned-c": "high"}
-    out = {"advisories": {}, "abandoned": {"vendor/old-d": "vendor/new-d"}}
-    for name, severity in severities.items():
+    severities = {"vendor/high-a": ["high"], "vendor/low-b": ["low"], "vendor/pinned-c": ["high"]}
+    if os.environ.get("FAKE_LOW_THEN_CRITICAL"):
+        severities["vendor/low-b"] = ["low", "critical"]
+    out = {"advisories": {}}
+    # Mimic a project with audit.abandoned=ignore unless the CLI overrides it.
+    if not os.environ.get("FAKE_PROJECT_ABANDONED_IGNORE") or "--abandoned=report" in args:
+        out["abandoned"] = {"vendor/old-d": "vendor/new-d"}
+    for name, levels in severities.items():
         if versions.get(name) != FIXED[name]:
-            out["advisories"][name] = [{"advisoryId": f"GHSA-{name.split('/')[1]}", "severity": severity, "title": name}]
-    print(json.dumps(out)); sys.exit(3 if out["advisories"] else 2)
+            out["advisories"][name] = [
+                {"advisoryId": f"GHSA-{name.split('/')[1]}-{i}", "severity": level, "title": name}
+                for i, level in enumerate(levels)
+            ]
+    code = (1 if out["advisories"] else 0) | (2 if out.get("abandoned") else 0)
+    print(json.dumps(out)); sys.exit(code)
 if args[:1] in (["update"], ["require"]):
     targets = [a.split(":")[0] for a in args[1:] if "/" in a]
     for pkg in lock["packages"]:
         if pkg["name"] in targets and (args[0] == "require" or pkg["name"] != "vendor/pinned-c"):
             pkg["version"] = FIXED[pkg["name"]]
+        # -W lets Composer move shared dependencies such as vendor/old-d.
+        all_deps = {"--with-all-dependencies", "--update-with-all-dependencies"} & set(args)
+        if pkg["name"] == "vendor/old-d" and all_deps and os.environ.get("FAKE_W_MOVES_OLD_D"):
+            pkg["version"] = "4.0.1"
     lock_path.write_text(json.dumps(lock)); sys.exit(0)
 sys.exit(0)
 """
@@ -220,6 +233,18 @@ def test_min_severity_skips_low_advisories(tmp_path):
     assert all(item["package"] != "vendor/low-b" for item in payload["unknown_severity"]["items"])
 
 
+def test_min_severity_uses_highest_advisory_of_a_package(tmp_path):
+    # vendor/low-b reports a low advisory first and a critical one second.
+    result, log = _run(
+        tmp_path, "mode:\n  min_severity: high\n", extra_env={"FAKE_LOW_THEN_CRITICAL": "1"}
+    )
+    payload = _payload(result)
+
+    assert "vendor/low-b" in _updated_packages(log)
+    assert "vendor/low-b" in {entry["package"] for entry in payload["summary"]["resolved"]}
+    assert not any(entry["reason"] == "below-min-severity" for entry in payload["summary"]["skipped"])
+
+
 def test_without_min_severity_low_advisories_are_remediated(tmp_path):
     result, log = _run(tmp_path, "")
     payload = _payload(result)
@@ -236,6 +261,23 @@ def test_exclude_packages_prevents_update(tmp_path):
     assert "vendor/high-a" not in _updated_packages(log)
     skipped = {entry["package"]: entry["reason"] for entry in payload["summary"]["skipped"]}
     assert skipped.get("vendor/high-a") == "excluded-package"
+
+
+def test_exclude_packages_survive_with_all_dependencies(tmp_path):
+    result, log = _run(
+        tmp_path,
+        "filters:\n  exclude_packages: ['vendor/old-d']\n",
+        extra_env={"FAKE_W_MOVES_OLD_D": "1"},
+    )
+    payload = _payload(result)
+
+    lock = json.loads((tmp_path / "workspace" / "composer.lock").read_text(encoding="utf-8"))
+    assert {p["name"]: p["version"] for p in lock["packages"]}["vendor/old-d"] == "4.0.0"
+    updates = [entry for entry in log if entry[:1] == ["update"]]
+    assert "--with-all-dependencies" in updates[0]
+    assert "--with-all-dependencies" not in updates[1]
+    assert "vendor/high-a" in {entry["package"] for entry in payload["summary"]["resolved"]}
+    assert any("vendor/old-d 4.0.0 -> 4.0.1" in w for w in payload["warnings"])
 
 
 def test_only_packages_limits_update(tmp_path):
@@ -268,6 +310,16 @@ def test_abandoned_report_warns(tmp_path):
     result, _ = _run(tmp_path, "mode:\n  abandoned: report\n")
     payload = _payload(result)
 
+    assert any("vendor/old-d (replacement: vendor/new-d)" in w for w in payload["warnings"])
+
+
+def test_abandoned_report_overrides_project_audit_setting(tmp_path):
+    result, log = _run(
+        tmp_path, "mode:\n  abandoned: report\n", extra_env={"FAKE_PROJECT_ABANDONED_IGNORE": "1"}
+    )
+    payload = _payload(result)
+
+    assert all("--abandoned=report" in entry for entry in log if entry[:1] == ["audit"])
     assert any("vendor/old-d (replacement: vendor/new-d)" in w for w in payload["warnings"])
 
 
