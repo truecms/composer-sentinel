@@ -91,6 +91,7 @@ from typing import Any, Dict, Optional
 SRC_DIR = Path(os.environ.get("SENTINEL_SRC_DIR", Path(__file__).parent if "__file__" in dir() else "."))
 sys.path.insert(0, str(SRC_DIR))
 from security import is_allowed_token_env as _is_allowed_token_env  # type: ignore
+import policy as sentinel_policy  # type: ignore
 
 if len(sys.argv) < 2:
     print("::error::Missing request path for sentinel", file=sys.stderr)
@@ -769,13 +770,23 @@ for item in dependency_updates:
     entry = f"{item['package']} -> {item['to_version']}"
     if entry not in title_entries:
         title_entries.append(entry)
-if title_entries:
+pr_settings_payload = payload.get("pr_settings") if isinstance(payload.get("pr_settings"), dict) else {}
+policy_pr_title = pr_settings_payload.get("title")
+if isinstance(policy_pr_title, str) and policy_pr_title.strip():
+    pr_title = policy_pr_title.strip()
+elif title_entries:
     pr_title = "sec: " + ", ".join(title_entries)
 else:
     pr_title = "sec: security posture"
 
-if existing_title and not existing_title.lower().startswith("sec:"):
-    warnings.append(
+title_warnings = []
+expected_title_prefix = "sec:" if not policy_pr_title else None
+if (
+    existing_title
+    and expected_title_prefix
+    and not existing_title.lower().startswith(expected_title_prefix)
+):
+    title_warnings.append(
         "Durable PR title does not follow the expected `sec:` prefix convention."
     )
 
@@ -833,6 +844,22 @@ for w in pre_warnings:
             warnings.append(text)
     except Exception:
         pass
+warnings.extend(title_warnings)
+
+abandoned_payload = payload.get("abandoned") if isinstance(payload.get("abandoned"), dict) else {}
+abandoned_mode = str(abandoned_payload.get("mode") or "ignore").strip().lower()
+abandoned_packages = (
+    abandoned_payload.get("packages") if isinstance(abandoned_payload.get("packages"), dict) else {}
+)
+abandoned_failure = False
+if abandoned_packages and abandoned_mode in {"report", "fail"}:
+    rendered = ", ".join(
+        f"{name} (replacement: {replacement})" if replacement else name
+        for name, replacement in sorted(abandoned_packages.items())
+    )
+    warnings.append(f"Abandoned packages detected: {rendered}")
+    if abandoned_mode == "fail":
+        abandoned_failure = True
 
 base_branch_label = durable_pr_base or production_branch
 
@@ -858,8 +885,23 @@ else:
 if skipped_entries:
     annotations.append("Policy exclusions documented in summary and PR body")
 
+unknown_policy_payload = (
+    payload.get("unknown_severity_policy")
+    if isinstance(payload.get("unknown_severity_policy"), dict)
+    else {}
+)
+# Normalise through the policy helper so request fixtures get the same defaults.
+unknown_issue_settings = sentinel_policy.unknown_severity_settings(
+    {"unknown_severity": unknown_policy_payload}
+)
+
 if unknown_entries:
-    warnings.append("Unknown severity advisories detected; escalation issue updated.")
+    if unknown_issue_settings["create_issue"]:
+        warnings.append("Unknown severity advisories detected; escalation issue updated.")
+    else:
+        warnings.append(
+            "Unknown severity advisories detected; escalation issue disabled by policy (unknown_severity.create_issue: false)."
+        )
 
 # T020: Always-green residual handling — emit actionable warning summarizing
 # residual advisories (policy exclusions + unknown) with severity distribution.
@@ -949,7 +991,7 @@ elif status_override:
     status = status_override
 
 issue_number = 0
-if unknown_entries:
+if unknown_entries and unknown_issue_settings["create_issue"]:
     issue_number = int(hashlib.sha256((run_id + "issue").encode()).hexdigest()[:6], 16) % 9000 + 500
 
 summary = {
@@ -958,10 +1000,24 @@ summary = {
     "annotations": annotations,
 }
 
+server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+# Request for `null_severity_issue.sh render|sync`; None when there is nothing
+# to escalate or unknown_severity.create_issue is false.
+unknown_issue_request = sentinel_policy.build_unknown_issue_request(
+    unknown_issue_settings,
+    unknown_entries,
+    run_id=run_id,
+    timestamp=payload.get("timestamp"),
+    durable_pr={"number": pr_number_actual, "url": pr_url},
+    action_url=f"{server_url}/{repo}/actions/runs/{run_id}",
+)
+
 unknown_rollup = {
     "issue_number": issue_number,
     "items": unknown_entries,
     "run_id": run_id,
+    "create_issue": unknown_issue_settings["create_issue"],
+    "issue_request": unknown_issue_request,
 }
 
 pr_body_update: Optional[Dict[str, Any]] = None
@@ -1071,4 +1127,12 @@ except Exception as exc:  # pragma: no cover - safety
     print(f"::warning::Failed to write run summary: {exc}", file=sys.stderr)
 
 print(json.dumps(response))
+
+if abandoned_failure:
+    print(
+        "::error::Abandoned packages detected and mode.abandoned is 'fail': "
+        + ", ".join(sorted(abandoned_packages)),
+        file=sys.stderr,
+    )
+    sys.exit(1)
 PY

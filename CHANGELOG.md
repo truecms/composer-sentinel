@@ -2,6 +2,16 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [Unreleased]
+### Changed
+- Every entrypoint now validates the policy against `schemas/policy.schema.json` (shipped in the image with pinned `jsonschema`); invalid policies emit `::error` annotations and exit 78.
+- Wired `mode.min_severity`, `mode.strategy`, `mode.abandoned`, `filters.exclude_packages`, `filters.only_packages`, `pr.title`, `pr.labels`, `pr.draft`, `unknown_severity.*` and `renovate_guard.*` into the runtime.
+- The `renovate-guard-mode` input now defaults to empty so `renovate_guard.mode` from the policy applies; open Renovate PRs are detected by label and branch prefix.
+
+### Removed
+- Unused policy keys `self_update.*`, `sync.*`, `runtime.php.extensions` and `mode.strategy: lock-only`, the ignored `allow-self-update` input, and the unused `src/self_update.py`, `src/release_notes.py` and `templates/pr_body.md.tmpl`.
+- README instructions for in-container `docker login` via `SENTINEL_DOCKER_*` (the image has no Docker CLI).
+
 ## [1.0.27] - 2026-03-10
 ### Changed
 - Hardened Composer installer and yq binary downloads with signature and checksum verification.
