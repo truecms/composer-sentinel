@@ -82,6 +82,19 @@ def _handle(method, path, query, body):
             "author": {"name": an, "email": ae},
             "committer": {"name": cn, "email": ce},
         }}
+        # Simulate another actor updating a branch right after inspection.
+        remote = os.environ["FAKE_GH_REMOTE"]
+        for branch in state.get("move_on_inspect", []):
+            tip = subprocess.run(["git", "rev-parse", f"refs/heads/{branch}"], cwd=remote,
+                                 capture_output=True, text=True).stdout.strip()
+            if tip == commit.group(1):
+                tree = subprocess.run(["git", "rev-parse", f"{tip}^{{tree}}"], cwd=remote,
+                                      capture_output=True, text=True).stdout.strip()
+                new = subprocess.run(["git", "commit-tree", tree, "-p", tip, "-m", "concurrent update"],
+                                     cwd=remote, capture_output=True, text=True,
+                                     env={**os.environ, "GIT_AUTHOR_NAME": "Other", "GIT_AUTHOR_EMAIL": "o@example.invalid",
+                                          "GIT_COMMITTER_NAME": "Other", "GIT_COMMITTER_EMAIL": "o@example.invalid"}).stdout.strip()
+                subprocess.run(["git", "update-ref", f"refs/heads/{branch}", new], cwd=remote, check=True)
     elif method == "GET":
         payload = []
     with open(_state_path, "w", encoding="utf-8") as fh:
@@ -127,7 +140,7 @@ if args and args[0] == "audit":
     versions = {p["name"]: p["version"] for p in lock.get("packages", [])}
     found = {}
     for package, info in advisories.items():
-        if versions.get(package) != info["fixed"]:
+        if not versions.get(package, "").startswith(info["fixed"]):
             found[package] = [{
                 "advisoryId": info["id"],
                 "severity": "high",
@@ -227,6 +240,17 @@ class Harness:
         data = json.loads(self.advisories.read_text(encoding="utf-8"))
         data[package] = {"fixed": fixed, "id": advisory_id}
         self.advisories.write_text(json.dumps(data), encoding="utf-8")
+
+    def set_base_version(self, package: str, version: str) -> None:
+        lock_path = self.seed / "composer.lock"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        for pkg in lock["packages"]:
+            if pkg["name"] == package:
+                pkg["version"] = version
+        lock_path.write_text(json.dumps(lock, indent=2, sort_keys=True), encoding="utf-8")
+        _git(self.seed, "add", "composer.lock")
+        _git(self.seed, "commit", "-m", f"Bump {package} to {version}")
+        _git(self.seed, "push", "origin", "main")
 
     def push_base_commit(self, name: str) -> None:
         (self.seed / name).write_text("content\n", encoding="utf-8")
@@ -423,3 +447,40 @@ def test_failed_pr_lookup_keeps_existing_branch(tmp_path):
     subjects = _git(h.remote, "log", "--format=%s", "main.." + BRANCH).splitlines()
     assert subjects == [SENTINEL_SUBJECT, SENTINEL_SUBJECT]
     assert len(h.posts()) == 1
+
+
+def test_rebuilt_branch_is_pushed_without_new_remediation(tmp_path):
+    h = Harness(tmp_path)
+    h.add_advisory("vendor/alpha", "1.0.1", "GHSA-alpha-0001")
+    assert h.run().returncode == 0
+    # The base fixes the advisory itself, on the same lockfile line: the
+    # durable branch no longer rebases cleanly and nothing is left to fix.
+    h.set_base_version("vendor/alpha", "1.0.1-p1")
+
+    result = h.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "rebuilding it from the base branch" in result.stderr
+    payload = _payload(result.stdout)
+    assert payload["pr"]["number"] == 1
+    assert payload["pr"]["status"] == "rebased"
+    assert payload["summary"]["resolved"] == []
+    assert _git(h.remote, "rev-parse", BRANCH) == _git(h.remote, "rev-parse", "main")
+    assert len(h.posts()) == 1
+
+
+def test_legacy_branch_updated_after_inspection_is_kept(tmp_path):
+    h = Harness(tmp_path)
+    h.push_side_branch("deps/vendor_alpha_1.0.1", SENTINEL_SUBJECT, sentinel_identity=True)
+    state = h.state()
+    state["move_on_inspect"] = ["deps/vendor_alpha_1.0.1"]
+    h.gh_state.write_text(json.dumps(state), encoding="utf-8")
+    h.add_advisory("vendor/alpha", "1.0.1", "GHSA-alpha-0001")
+
+    result = h.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "Kept obsolete branch deps/vendor_alpha_1.0.1" in result.stderr
+    assert "deps/vendor_alpha_1.0.1" in h.remote_heads()
+    subject = _git(h.remote, "log", "-1", "--format=%s", "deps/vendor_alpha_1.0.1")
+    assert subject == "concurrent update"
