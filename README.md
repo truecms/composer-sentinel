@@ -118,7 +118,8 @@ merge_policy:
   #     `sentinel-actor` input, or by default the user the token authenticates as);
   #   - only composer.json and composer.lock are changed;
   #   - CI is green: with no `required-checks` input, the combined status and every
-  #     check run on the head commit must succeed (pending counts as not ready).
+  #     check run on the head commit must succeed (pending counts as not ready);
+  #     a head commit with no statuses and no check runs at all is merged.
   # Branch protection still applies; do not give the token bypass permissions.
   # sentinel_actor: security-bot
 
