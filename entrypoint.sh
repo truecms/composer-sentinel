@@ -151,7 +151,7 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Set
@@ -174,6 +174,7 @@ from security import (  # type: ignore
 )
 from render_pr import GitHubClient, GitHubError  # type: ignore
 from composer_audit import parse_audit
+from remediation import select_target_version as remediation_select_target_version  # type: ignore
 
 
 def _minimal_yaml_load(text: str) -> Dict[str, Any]:
@@ -499,6 +500,26 @@ def sort_parent_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str, A
 
 
 
+def package_advisories(package_entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return every advisory parsed for a package (falls back to the entry)."""
+    items = package_entry.get("advisories") if isinstance(package_entry, dict) else None
+    if isinstance(items, list) and items:
+        return [item for item in items if isinstance(item, dict)]
+    return [package_entry] if isinstance(package_entry, dict) else []
+
+
+def advisory_report_fields(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Common reporting fields for a single advisory."""
+    return {
+        "advisory_id": entry.get("advisory_id") or "unknown-advisory",
+        "cve": entry.get("cve") or "",
+        "advisory_url": entry.get("advisory_url") or "",
+        "reported_at": entry.get("reported_at") or "",
+        "severity": entry.get("severity") or "unknown",
+        "drupal_risk": entry.get("drupal_risk") or "",
+    }
+
+
 @dataclass
 class Outcome:
     resolved: List[Dict]
@@ -519,6 +540,9 @@ class Outcome:
     git_actor_token_present: bool
     allow_auto_merge: bool
     force_auto_merge: bool
+    unresolved: List[Dict] = field(default_factory=list)
+    parent_mappings: List[Dict[str, Any]] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
 
 
 def ensure_branch(
@@ -1420,13 +1444,6 @@ def perform_run() -> Outcome:
 
         return advisories
 
-    def parse_semver(version: str) -> Optional[Tuple[int, int, int]]:
-        match = re.match(r"^(\d+)\.(\d+)\.(\d+)$", version)
-        if not match:
-            return None
-        major, minor, patch = match.groups()
-        return int(major), int(minor), int(patch)
-
     def fetch_available_versions(package: str) -> List[str]:
         proc = run(
             [
@@ -1453,30 +1470,38 @@ def perform_run() -> Outcome:
             return []
 
     def select_target_version(
-        current_version: str, available_versions: List[str], max_bump: str
+        current_version: str,
+        available_versions: List[str],
+        max_bump: str,
+        advisory: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
-        current_semver = parse_semver(current_version)
-        if not current_semver:
-            return None
-        choices: List[Tuple[Tuple[int, int, int], str]] = []
-        for candidate in available_versions:
-            parsed = parse_semver(candidate)
-            if not parsed:
-                continue
-            if parsed <= current_semver:
-                continue
-            if max_bump == "patch" and (
-                parsed[0] != current_semver[0]
-                or parsed[1] != current_semver[1]
-            ):
-                continue
-            if max_bump == "minor" and parsed[0] != current_semver[0]:
-                continue
-            choices.append((parsed, candidate))
-        if not choices:
-            return None
-        choices.sort()
-        return choices[-1][1]
+        items = package_advisories(advisory or {})
+        return remediation_select_target_version(
+            current_version,
+            available_versions,
+            max_bump,
+            affected=[str(i.get("affected_versions") or "") for i in items if i.get("affected_versions")],
+            patched=[str(i.get("patched_versions") or "") for i in items if i.get("patched_versions")],
+        )
+
+    def skip_advisories(
+        package_name: str,
+        advisory: Dict[str, Any],
+        reason: str,
+        justification: str,
+    ) -> None:
+        for item in package_advisories(advisory):
+            skipped_advisory_keys.add(
+                (package_name, str(item.get("advisory_id") or "unknown-advisory"))
+            )
+            skipped.append(
+                {
+                    "package": package_name,
+                    **advisory_report_fields(item),
+                    "reason": reason,
+                    "justification": justification,
+                }
+            )
 
     def attempt_require_adjustment(
         package: str,
@@ -1491,24 +1516,17 @@ def perform_run() -> Outcome:
         existing_constraint = str(composer_requirements.get(package, ""))
         available_versions = fetch_available_versions(package)
         target_version = select_target_version(
-            current_version, available_versions, policy_max_bump
+            current_version, available_versions, policy_max_bump, advisory
         )
         if not target_version:
             warning(
                 f"No permissible upgrade found for {package} within max bump '{policy_max_bump}'"
             )
-            skipped.append(
-                {
-                    "package": package,
-                    "advisory_id": advisory["advisory_id"],
-                    "cve": advisory.get("cve") or "",
-                    "advisory_url": advisory.get("advisory_url") or "",
-                    "reported_at": advisory.get("reported_at") or "",
-                    "severity": advisory.get("severity", "unknown"),
-                    "drupal_risk": advisory.get("drupal_risk") or "",
-                    "reason": "pinned-version",
-                    "justification": f"Constraint '{existing_constraint}' prevents upgrade within {policy_max_bump} bump",
-                }
+            skip_advisories(
+                package,
+                advisory,
+                "pinned-version",
+                f"Constraint '{existing_constraint}' prevents a fixing upgrade within {policy_max_bump} bump",
             )
             return None
         notice(
@@ -1532,18 +1550,11 @@ def perform_run() -> Outcome:
             warning(
                 f"composer require for {package} failed (exit {require_proc.returncode}): {require_proc.stderr.strip()[:240]}"
             )
-            skipped.append(
-                {
-                    "package": package,
-                    "advisory_id": advisory["advisory_id"],
-                    "cve": advisory.get("cve") or "",
-                    "advisory_url": advisory.get("advisory_url") or "",
-                    "reported_at": advisory.get("reported_at") or "",
-                    "severity": advisory.get("severity", "unknown"),
-                    "drupal_risk": advisory.get("drupal_risk") or "",
-                    "reason": "require-failed",
-                    "justification": (require_proc.stderr or require_proc.stdout).strip()[:240],
-                }
+            skip_advisories(
+                package,
+                advisory,
+                "require-failed",
+                (require_proc.stderr or require_proc.stdout).strip()[:240],
             )
             return None
         notice(
@@ -1555,16 +1566,20 @@ def perform_run() -> Outcome:
 
     if vulnerabilities:
         for package, advisory in vulnerabilities.items():
-            notice(
-                f"Detected advisory {advisory['advisory_id']} for {package} (severity {advisory.get('severity', 'unknown')})"
-            )
+            for item in package_advisories(advisory):
+                notice(
+                    f"Detected advisory {item.get('advisory_id')} for {package} (severity {item.get('severity', 'unknown')})"
+                )
         primary_package_hint = sorted(vulnerabilities.keys())[0]
     else:
         notice("No composer advisories detected; nothing to remediate")
 
     resolved: List[Dict] = []
     skipped: List[Dict] = []
+    skipped_advisory_keys: Set[Tuple[str, str]] = set()
     initial_vulnerabilities = dict(vulnerabilities)
+    warnings_list: List[str] = []
+    parent_mappings: List[Dict[str, Any]] = []
 
     if vulnerabilities and composer_path:
         # T007/T008: compute explicit update targets based on parent mapping
@@ -1578,7 +1593,6 @@ def perform_run() -> Outcome:
 
         target_set: Set[str] = set()
         mapping_log: List[str] = []
-        parent_mappings: List[Dict[str, Any]] = []
         for pkg in sorted(vulnerabilities.keys()):
             targets = map_to_parent_targets(pkg, root_union, revdep) if parent_mode == "auto" else [pkg]
             for t in targets:
@@ -1622,7 +1636,6 @@ def perform_run() -> Outcome:
 
         packages = sorted(target_set)
         update_attempted = False
-        warnings_list: List[str] = []
         if not packages:
             # T011 safeguard: actionable warning, zero‑exit behavior
             msg = (
@@ -1654,18 +1667,11 @@ def perform_run() -> Outcome:
                     f"composer update failed (exit {update_proc.returncode}): {update_proc.stderr.strip()[:240]}"
                 )
                 for package, entry in vulnerabilities.items():
-                    skipped.append(
-                        {
-                            "package": package,
-                            "advisory_id": entry["advisory_id"],
-                            "cve": entry.get("cve") or "",
-                            "advisory_url": entry.get("advisory_url") or "",
-                            "reported_at": entry.get("reported_at") or "",
-                            "severity": entry.get("severity", "unknown"),
-                            "drupal_risk": entry.get("drupal_risk") or "",
-                            "reason": "update-failed",
-                            "justification": update_proc.stderr.strip()[:240],
-                        }
+                    skip_advisories(
+                        package,
+                        entry,
+                        "update-failed",
+                        update_proc.stderr.strip()[:240],
                     )
             else:
                 if update_proc.stdout:
@@ -1706,8 +1712,9 @@ def perform_run() -> Outcome:
             )
             for package, advisory in unresolved_packages.items():
                 current_version = versions_after.get(package) or versions_before.get(package)
+                # Only advisories still reported drive the fallback.
                 updated = attempt_require_adjustment(
-                    package, advisory, current_version
+                    package, remaining.get(package) or advisory, current_version
                 )
                 if updated:
                     notice(
@@ -1724,24 +1731,30 @@ def perform_run() -> Outcome:
     else:
         notice("Composer audit reports no remaining advisories after remediation")
 
+    def remaining_ids(package: str) -> Set[str]:
+        return {
+            str(item.get("advisory_id") or "")
+            for item in package_advisories(remaining.get(package) or {})
+        }
+
     for package, entry in initial_vulnerabilities.items():
-        if any(item.get("package") == package for item in skipped):
-            continue
-        if package not in remaining:
-            initial_version = versions_before.get(package, "")
-            updated_version = versions_after.get(package, "")
+        still_open = remaining_ids(package) if package in remaining else set()
+        fixed_items = [
+            item
+            for item in package_advisories(entry)
+            if str(item.get("advisory_id") or "") not in still_open
+            and (package, str(item.get("advisory_id") or "")) not in skipped_advisory_keys
+        ]
+        initial_version = versions_before.get(package, "")
+        updated_version = versions_after.get(package, "")
+        for item in fixed_items:
             resolved.append(
                 {
                     "package": package,
                     "current_version": initial_version,
                     "target_version": updated_version,
-                    "advisory_id": entry["advisory_id"],
-                    "cve": entry.get("cve") or "",
-                    "advisory_url": entry.get("advisory_url") or "",
-                    "reported_at": entry.get("reported_at") or "",
-                    "severity": entry.get("severity", "unknown"),
-                    "drupal_risk": entry.get("drupal_risk") or "",
-                    "notes": entry.get("title"),
+                    **advisory_report_fields(item),
+                    "notes": item.get("title"),
                 }
             )
 
@@ -1766,22 +1779,29 @@ def perform_run() -> Outcome:
             )
         )
 
+    # Advisories still reported after remediation. Those with a known
+    # severity are "unresolved"; only advisories whose severity could not be
+    # determined are "unknown" and escalated as such.
+    unresolved: List[Dict] = []
     unknown: List[Dict] = []
     for package, entry in remaining.items():
-        unknown.append(
-            {
+        for item in package_advisories(entry):
+            fields = advisory_report_fields(item)
+            if (package, fields["advisory_id"]) in skipped_advisory_keys:
+                continue
+            record = {
                 "package": package,
-                "advisory_id": entry["advisory_id"],
-                "cve": entry.get("cve") or "",
-                "advisory_url": entry.get("advisory_url") or "",
-                "reported_at": entry.get("reported_at") or "",
-                "severity": entry.get("severity", "unknown"),
-                "drupal_risk": entry.get("drupal_risk") or "",
-                "recommended_fix": entry.get("recommended") or "manual",
-                "notes": entry.get("title") or "Needs review",
+                "current_version": versions_after.get(package, ""),
+                **fields,
+                "recommended_fix": item.get("recommended") or "manual",
+                "notes": item.get("title") or "Needs review",
             }
-        )
+            if fields["severity"] == "unknown":
+                unknown.append(record)
+            else:
+                unresolved.append(record)
 
+    sort_unknown_entries(unresolved)
     sort_unknown_entries(unknown)
 
     pr_number = None
@@ -1794,8 +1814,9 @@ def perform_run() -> Outcome:
         component = sanitize_branch_component(target_package.replace("/", "_"))
         if target_version:
             component += f"_{sanitize_branch_component(target_version)}"
-        if len(resolved) > 1:
-            component += f"_{len(resolved)}pkgs"
+        resolved_package_count = len({item.get("package") for item in resolved})
+        if resolved_package_count > 1:
+            component += f"_{resolved_package_count}pkgs"
         desired_branch_name = f"{branch_prefix}{component}"
         if desired_branch_name != branch_name:
             notice(
@@ -1850,11 +1871,13 @@ def perform_run() -> Outcome:
                     api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
                 )
                 # Compute expected durable PR title from resolved advisories
-                title_entries = [
-                    f"{item.get('package')} -> {item.get('target_version')}"
-                    for item in resolved
-                    if item.get('package') and item.get('target_version')
-                ]
+                title_entries = list(
+                    dict.fromkeys(
+                        f"{item.get('package')} -> {item.get('target_version')}"
+                        for item in resolved
+                        if item.get('package') and item.get('target_version')
+                    )
+                )
                 expected_title = (
                     ("sec: " + ", ".join(title_entries)) if title_entries else "sec: security posture"
                 )
@@ -1918,6 +1941,9 @@ def perform_run() -> Outcome:
         resolved=resolved,
         skipped=skipped,
         unknown=unknown,
+        unresolved=unresolved,
+        parent_mappings=parent_mappings,
+        warnings=warnings_list,
         branch=branch_name,
         pr_base=durable_base_branch,
         pr_number=pr_number,
@@ -2137,6 +2163,7 @@ payload = {
     "composer_audit": {
         "advisories": outcome.resolved,
         "skipped": outcome.skipped,
+        "unresolved": outcome.unresolved,
         "unknown": outcome.unknown,
     },
     "runtime": outcome.runtime,
@@ -2151,9 +2178,9 @@ payload = {
         "force": outcome.force_auto_merge,
     },
     # T012: Parent mapping rationale for renderers/contracts
-    "parent_mappings": parent_mappings if 'parent_mappings' in locals() else [],
+    "parent_mappings": outcome.parent_mappings,
     # Propagate any actionable warnings captured during remediation
-    "warnings": warnings_list if 'warnings_list' in locals() else [],
+    "warnings": outcome.warnings,
     "renovate_guard_mode": (
         os.environ.get("INPUT_RENOVATE_GUARD_MODE")
         or os.environ.get("INPUT_RENOVATE-GUARD-MODE")
