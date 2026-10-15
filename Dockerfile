@@ -59,7 +59,8 @@ RUN curl -fsSLo /tmp/composer-setup.php https://getcomposer.org/installer \
 
 # Pin AI helper dependencies for reproducible Docker builds (updated 2025-10-07).
 RUN pip install --no-cache-dir \
-    pyyaml \
+    pyyaml==6.0.2 \
+    jsonschema==4.23.0 \
     openai==2.2.0 \
     httpx==0.28.1
 
@@ -83,6 +84,7 @@ RUN set -eux; \
 
 COPY entrypoint.sh /entrypoint.sh
 COPY src /workspace/src
+COPY schemas /workspace/schemas
 
 WORKDIR /workspace
 

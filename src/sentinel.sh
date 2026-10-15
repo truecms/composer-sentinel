@@ -1094,13 +1094,23 @@ title_entries = [
     for item in dependency_updates
     if item.get("package") and item.get("to_version")
 ]
-if title_entries:
+pr_settings_payload = payload.get("pr_settings") if isinstance(payload.get("pr_settings"), dict) else {}
+policy_pr_title = pr_settings_payload.get("title")
+if isinstance(policy_pr_title, str) and policy_pr_title.strip():
+    pr_title = policy_pr_title.strip()
+elif title_entries:
     pr_title = "sec: " + ", ".join(title_entries)
 else:
     pr_title = "sec: security posture"
 
-if existing_title and not existing_title.lower().startswith("sec:"):
-    warnings.append(
+title_warnings = []
+expected_title_prefix = "sec:" if not policy_pr_title else None
+if (
+    existing_title
+    and expected_title_prefix
+    and not existing_title.lower().startswith(expected_title_prefix)
+):
+    title_warnings.append(
         "Durable PR title does not follow the expected `sec:` prefix convention."
     )
 
@@ -1160,6 +1170,22 @@ for w in pre_warnings:
             warnings.append(text)
     except Exception:
         pass
+warnings.extend(title_warnings)
+
+abandoned_payload = payload.get("abandoned") if isinstance(payload.get("abandoned"), dict) else {}
+abandoned_mode = str(abandoned_payload.get("mode") or "ignore").strip().lower()
+abandoned_packages = (
+    abandoned_payload.get("packages") if isinstance(abandoned_payload.get("packages"), dict) else {}
+)
+abandoned_failure = False
+if abandoned_packages and abandoned_mode in {"report", "fail"}:
+    rendered = ", ".join(
+        f"{name} (replacement: {replacement})" if replacement else name
+        for name, replacement in sorted(abandoned_packages.items())
+    )
+    warnings.append(f"Abandoned packages detected: {rendered}")
+    if abandoned_mode == "fail":
+        abandoned_failure = True
 
 base_branch_label = durable_pr_base or production_branch
 
@@ -1413,4 +1439,12 @@ except Exception as exc:  # pragma: no cover - safety
     print(f"::warning::Failed to write run summary: {exc}", file=sys.stderr)
 
 print(json.dumps(response))
+
+if abandoned_failure:
+    print(
+        "::error::Abandoned packages detected and mode.abandoned is 'fail': "
+        + ", ".join(sorted(abandoned_packages)),
+        file=sys.stderr,
+    )
+    sys.exit(1)
 PY
