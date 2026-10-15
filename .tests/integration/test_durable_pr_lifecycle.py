@@ -391,7 +391,13 @@ def test_rejected_push_warns_and_exits_zero(tmp_path):
     assert "::warning::git push of deps/composer-sentinel failed (exit 1" in result.stderr
     assert "Traceback" not in result.stderr
     assert "extraheader" not in result.stderr
-    assert "fake-test-token" not in result.stderr + result.stdout
+    # ::add-mask:: lines (emitted under GitHub Actions) register the secret
+    # with the runner and are never shown; every other line must be clean.
+    visible = [
+        line for line in (result.stderr + result.stdout).splitlines()
+        if not line.startswith("::add-mask::")
+    ]
+    assert not any("fake-test-token" in line for line in visible)
     payload = _payload(result.stdout)
     assert payload["pr"]["status"] == "push-failed"
     assert h.posts() == []
