@@ -10,7 +10,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  # Queue overlapping runs instead of letting them race on the same branch.
+  # Sync only pushes pr.base (not the durable branch), so it keeps its own group.
   group: ${{ github.workflow }}-${{ github.repository }}
   cancel-in-progress: false
 
