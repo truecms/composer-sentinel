@@ -186,18 +186,59 @@ def test_policy_validator_from_env_skips_missing_policy(tmp_path: Path) -> None:
     assert result.stdout == ""
 
 
-def test_policy_validator_from_env_reports_schema_errors(tmp_path: Path) -> None:
+def _run_from_env(tmp_path: Path, policy: str, **env: str) -> subprocess.CompletedProcess[str]:
     policy_path = tmp_path / ".github" / "composer-sentinel-settings.yml"
-    policy_path.parent.mkdir()
-    policy_path.write_text(BASE_POLICY + "pr:\n  draft: maybe\n", encoding="utf-8")
-
-    result = subprocess.run(
+    policy_path.parent.mkdir(exist_ok=True)
+    policy_path.write_text(policy, encoding="utf-8")
+    return subprocess.run(
         [sys.executable, str(VALIDATOR), "--from-env", "--schema", str(SCHEMA)],
         capture_output=True,
         text=True,
         check=False,
-        env={"GITHUB_WORKSPACE": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        env={"GITHUB_WORKSPACE": str(tmp_path), "PATH": "/usr/bin:/bin", **env},
     )
 
-    assert result.returncode == 1
-    assert "::error::Policy validation error at pr/draft" in result.stderr
+
+def test_policy_validator_from_env_defaults_to_warn(tmp_path: Path) -> None:
+    result = _run_from_env(tmp_path, BASE_POLICY + "pr:\n  draft: maybe\n")
+
+    assert result.returncode == 0
+    assert "::warning::Policy validation error at pr/draft" in result.stderr
+    assert "::error::" not in result.stderr
+    assert result.stderr.count("next minor/major release") == 1
+
+
+def test_policy_validator_warn_mode_reports_missing_required_keys(tmp_path: Path) -> None:
+    result = _run_from_env(tmp_path, "mode:\n  strategy: lock-only\n")
+
+    assert result.returncode == 0
+    assert "::warning::Policy validation error at runtime/php/version" in result.stderr
+    assert "::warning::Policy validation error at production/branch" in result.stderr
+    assert "::warning::Policy validation error at mode/strategy" in result.stderr
+
+
+def test_policy_validator_warn_mode_survives_invalid_yaml(tmp_path: Path) -> None:
+    result = _run_from_env(tmp_path, "mode: [unclosed\n")
+
+    assert result.returncode == 0
+    assert "::warning::Policy file" in result.stderr
+
+
+def test_policy_validator_error_mode_via_env_or_input(tmp_path: Path) -> None:
+    for env in ({"SENTINEL_POLICY_VALIDATION": "error"}, {"INPUT_POLICY_VALIDATION": "error"}):
+        result = _run_from_env(tmp_path, BASE_POLICY + "pr:\n  draft: maybe\n", **env)
+
+        assert result.returncode == 1, env
+        assert "::error::Policy validation error at pr/draft" in result.stderr
+
+
+def test_policy_validator_input_overrides_env(tmp_path: Path) -> None:
+    result = _run_from_env(
+        tmp_path,
+        BASE_POLICY + "pr:\n  draft: maybe\n",
+        SENTINEL_POLICY_VALIDATION="error",
+        INPUT_POLICY_VALIDATION="warn",
+    )
+
+    assert result.returncode == 0
+    assert "::warning::Policy validation error at pr/draft" in result.stderr

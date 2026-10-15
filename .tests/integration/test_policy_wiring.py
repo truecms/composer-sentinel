@@ -57,12 +57,12 @@ sys.exit(0)
 """
 
 
-def _workspace(tmp_path: Path, policy_body: str) -> Path:
+def _workspace(tmp_path: Path, policy_body: str, base: str = BASE_POLICY) -> Path:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / ".github").mkdir()
     (workspace / ".github" / "composer-sentinel-settings.yml").write_text(
-        BASE_POLICY + policy_body, encoding="utf-8"
+        base + policy_body, encoding="utf-8"
     )
     names = ["vendor/high-a", "vendor/low-b", "vendor/pinned-c", "vendor/old-d"]
     (workspace / "composer.json").write_text(
@@ -98,8 +98,14 @@ def _workspace(tmp_path: Path, policy_body: str) -> Path:
     return workspace
 
 
-def _run(tmp_path: Path, policy_body: str, command: str = "sentinel"):
-    workspace = _workspace(tmp_path, policy_body)
+def _run(
+    tmp_path: Path,
+    policy_body: str,
+    command: str = "sentinel",
+    base: str = BASE_POLICY,
+    extra_env: dict = None,
+):
+    workspace = _workspace(tmp_path, policy_body, base=base)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     composer = bin_dir / "composer"
@@ -108,7 +114,12 @@ def _run(tmp_path: Path, policy_body: str, command: str = "sentinel"):
     log_path = tmp_path / "composer-log.json"
     log_path.write_text("[]", encoding="utf-8")
     env = {
-        **{k: v for k, v in os.environ.items() if not k.startswith("INPUT_") and k != "GITHUB_TOKEN"},
+        **{
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("INPUT_") and k not in {"GITHUB_TOKEN", "SENTINEL_POLICY_VALIDATION"}
+        },
+        **(extra_env or {}),
         "GITHUB_WORKSPACE": str(workspace),
         "GITHUB_REPOSITORY": "truecms/example",
         "GITHUB_RUN_ID": "3901",
@@ -138,13 +149,62 @@ def _updated_packages(log) -> set:
 
 
 # --- schema validation -----------------------------------------------------------
+@pytest.mark.parametrize(
+    "extra_env",
+    [{"SENTINEL_POLICY_VALIDATION": "error"}, {"INPUT_POLICY_VALIDATION": "error"}],
+)
 @pytest.mark.parametrize("command", ["sentinel", "automerge", "sync"])
-def test_invalid_policy_emits_schema_error_annotation(tmp_path, command):
-    result, log = _run(tmp_path, "mode:\n  min_severity: severe\n", command=command)
+def test_error_mode_invalid_policy_fails_with_annotation(tmp_path, command, extra_env):
+    result, log = _run(tmp_path, "mode:\n  min_severity: severe\n", command=command, extra_env=extra_env)
 
     assert result.returncode == 78
     assert "::error::Policy validation error at mode/min_severity" in result.stderr
     assert log == []  # nothing ran
+
+
+def test_warn_mode_is_default_and_run_continues_with_defaults(tmp_path):
+    # Keys removed in #49, invalid values, and missing runtime/production keys.
+    legacy_policy = """
+mode:
+  strategy: lock-only
+  min_severity: severe
+self_update:
+  enabled: true
+sync:
+  enable: true
+"""
+    result, log = _run(tmp_path, legacy_policy, base="")
+    payload = _payload(result)
+
+    stderr = result.stderr
+    assert "::error::" not in stderr
+    for location in ("runtime/php/version", "production/branch", "mode/strategy", "mode/min_severity", "<root>"):
+        assert f"::warning::Policy validation error at {location}" in stderr, location
+    assert "'self_update'" in stderr and "'sync'" in stderr
+    assert stderr.count("will fail the run starting in the next minor/major release") == 1
+
+    # Previous behaviour: every advisory remediated, composer require fallback still used.
+    resolved = {entry["package"] for entry in payload["summary"]["resolved"]}
+    assert resolved == {"vendor/high-a", "vendor/low-b", "vendor/pinned-c"}
+    assert any(entry[:1] == ["require"] for entry in log)
+    assert payload["pr"]["base"] == "main"
+
+
+def test_warn_mode_with_runtime_extensions_still_runs(tmp_path):
+    base = "production:\n  branch: main\nruntime:\n  php:\n    version: '8.3'\n    extensions: [gd]\n"
+    result, _ = _run(tmp_path, "", base=base)
+    payload = _payload(result)
+
+    assert "::warning::Policy validation error at runtime/php" in result.stderr
+    assert payload["summary"]["resolved"]
+
+
+def test_valid_policy_emits_no_validation_warnings(tmp_path):
+    result, _ = _run(tmp_path, "")
+    _payload(result)
+
+    assert "Policy validation error" not in result.stderr
+    assert "next minor/major release" not in result.stderr
 
 
 # --- mode.min_severity -------------------------------------------------------------

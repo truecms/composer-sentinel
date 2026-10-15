@@ -6,6 +6,10 @@ inputs:
     description: "Path to the composer-sentinel policy file (defaults to .github/composer-sentinel-settings.yml)."
     required: false
     default: ".github/composer-sentinel-settings.yml"
+  policy-validation:
+    description: "Policy schema validation mode: warn (annotate and continue) or error (fail the run). Defaults to SENTINEL_POLICY_VALIDATION, else warn."
+    required: false
+    default: ""
   production-branch:
     description: "Branch to sync before applying updates."
     required: false

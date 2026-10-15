@@ -2530,7 +2530,10 @@ PY
 }
 
 # Validate the consumer policy against schemas/policy.schema.json before doing
-# any work. Invalid policies emit ::error annotations and stop the run (exit 78).
+# any work. Mode comes from the `policy-validation` input or
+# SENTINEL_POLICY_VALIDATION (default `warn`):
+#   warn  - one ::warning:: per problem; the run continues with runtime defaults.
+#   error - one ::error:: per problem; the run stops with exit 78.
 validate_policy() {
   local validator="${COMPOSER_SENTINEL_ROOT}/src/validate_policy.py"
   local schema="${COMPOSER_SENTINEL_ROOT}/schemas/policy.schema.json"
