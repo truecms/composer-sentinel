@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 ENTRYPOINT = ROOT / "entrypoint.sh"
 BRANCH = "deps/composer-sentinel"
 SENTINEL_SUBJECT = "chore: apply composer security updates"
+SENTINEL_NAME = "Composer Sentinel"
+SENTINEL_EMAIL = "bot@example.invalid"
 
 # Fake GitHub REST API, injected into every Python process via sitecustomize.
 FAKE_GITHUB = r'''
@@ -43,7 +45,9 @@ def _handle(method, path, query, body):
     status, payload = 200, {}
     match = re.match(r"^/repos/[^/]+/[^/]+/pulls(?:/(\d+))?$", path)
     commit = re.match(r"^/repos/[^/]+/[^/]+/commits/([0-9a-f]+)$", path)
-    if match and not match.group(1) and method == "GET":
+    if match and not match.group(1) and method == "GET" and state.get("fail_pulls_list"):
+        status, payload = 422, {"message": "Validation Failed"}
+    elif match and not match.group(1) and method == "GET":
         head = (query.get("head") or [""])[0].split(":", 1)[-1]
         payload = [p for p in state["pulls"] if p["state"] == "open" and (not head or p["head"]["ref"] == head)]
     elif match and not match.group(1) and method == "POST":
@@ -68,11 +72,16 @@ def _handle(method, path, query, body):
                 pr.update({k: v for k, v in body.items() if k in {"title", "body", "state"}})
             payload = pr
     elif commit:
-        message = subprocess.run(
-            ["git", "log", "-1", "--format=%B", commit.group(1)],
+        out = subprocess.run(
+            ["git", "log", "-1", "--format=%an%x00%ae%x00%cn%x00%ce%x00%B", commit.group(1)],
             cwd=os.environ["FAKE_GH_REMOTE"], capture_output=True, text=True,
         ).stdout
-        payload = {"sha": commit.group(1), "commit": {"message": message}}
+        an, ae, cn, ce, message = out.split("\0", 4)
+        payload = {"sha": commit.group(1), "commit": {
+            "message": message,
+            "author": {"name": an, "email": ae},
+            "committer": {"name": cn, "email": ce},
+        }}
     elif method == "GET":
         payload = []
     with open(_state_path, "w", encoding="utf-8") as fh:
@@ -225,11 +234,14 @@ class Harness:
         _git(self.seed, "commit", "-m", f"Add {name}")
         _git(self.seed, "push", "origin", "main")
 
-    def push_side_branch(self, branch: str, subject: str) -> None:
+    def push_side_branch(self, branch: str, subject: str, sentinel_identity: bool = False) -> None:
         _git(self.seed, "checkout", "-b", branch)
         (self.seed / "side.txt").write_text(branch, encoding="utf-8")
         _git(self.seed, "add", "side.txt")
-        _git(self.seed, "commit", "-m", subject)
+        identity = []
+        if sentinel_identity:
+            identity = ["-c", f"user.name={SENTINEL_NAME}", "-c", f"user.email={SENTINEL_EMAIL}"]
+        _git(self.seed, *identity, "commit", "-m", subject)
         _git(self.seed, "push", "origin", branch)
         _git(self.seed, "checkout", "main")
 
@@ -254,8 +266,8 @@ class Harness:
             "FAKE_GH_REMOTE": str(self.remote),
             "FAKE_ADVISORIES": str(self.advisories),
             "SENTINEL_SKIP_RUNTIME_INSTALL": "1",
-            "SENTINEL_GIT_NAME": "Composer Sentinel",
-            "SENTINEL_GIT_EMAIL": "bot@example.invalid",
+            "SENTINEL_GIT_NAME": SENTINEL_NAME,
+            "SENTINEL_GIT_EMAIL": SENTINEL_EMAIL,
             # Like a fresh runner: no global git identity to fall back on.
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
@@ -282,8 +294,14 @@ class Harness:
 
 def test_consecutive_runs_reuse_single_durable_pr(tmp_path):
     h = Harness(tmp_path)
-    h.push_side_branch("deps/vendor_alpha_1.0.1", SENTINEL_SUBJECT)
-    h.push_side_branch("deps/feature_keep", "feat: unrelated work")
+    # Legacy branches written by Sentinel: retired.
+    h.push_side_branch("deps/vendor_alpha_1.0.1", SENTINEL_SUBJECT, sentinel_identity=True)
+    h.push_side_branch("deps/example", SENTINEL_SUBJECT, sentinel_identity=True)
+    # Kept: other author, unrelated subject, or a name outside the legacy patterns.
+    h.push_side_branch("deps/vendor_beta_2.0.1", SENTINEL_SUBJECT)
+    h.push_side_branch("deps/feature_keep", "feat: unrelated work", sentinel_identity=True)
+    h.push_side_branch("deps/random_thing", SENTINEL_SUBJECT, sentinel_identity=True)
+    kept = {"deps/vendor_beta_2.0.1", "deps/feature_keep", "deps/random_thing"}
 
     # Run 1: first advisory opens the durable PR on the stable branch.
     h.add_advisory("vendor/alpha", "1.0.1", "GHSA-alpha-0001")
@@ -297,7 +315,8 @@ def test_consecutive_runs_reuse_single_durable_pr(tmp_path):
     heads = h.remote_heads()
     assert BRANCH in heads
     assert "deps/vendor_alpha_1.0.1" not in heads, "renamed legacy branch should be retired"
-    assert "deps/feature_keep" in heads, "non-Sentinel branches must be left alone"
+    assert "deps/example" not in heads, "per-repo legacy branch should be retired"
+    assert kept <= heads, "branches not proven to be Sentinel's must be left alone"
     assert h.state()["pulls"][0]["title"] == "sec: vendor/alpha -> 1.0.1"
 
     # Base moves on and a new advisory is published while the PR stays open.
@@ -332,7 +351,7 @@ def test_consecutive_runs_reuse_single_durable_pr(tmp_path):
     assert payload["pr"]["status"] == "unchanged"
     assert len(h.posts()) == 1
     assert _git(h.remote, "rev-parse", BRANCH) == tip
-    assert {b for b in h.remote_heads() if b.startswith("deps/")} == {BRANCH, "deps/feature_keep"}
+    assert {b for b in h.remote_heads() if b.startswith("deps/")} == {BRANCH} | kept
 
 
 def test_rejected_push_warns_and_exits_zero(tmp_path):
@@ -353,3 +372,54 @@ def test_rejected_push_warns_and_exits_zero(tmp_path):
     assert payload["pr"]["status"] == "push-failed"
     assert h.posts() == []
     assert BRANCH not in h.remote_heads()
+
+
+def _set_pr_title(h: Harness, title: str) -> None:
+    state = h.state()
+    state["pulls"][0]["title"] = title
+    h.gh_state.write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_rebase_only_run_pushes_rebased_branch(tmp_path):
+    h = Harness(tmp_path)
+    h.add_advisory("vendor/alpha", "1.0.1", "GHSA-alpha-0001")
+    assert h.run().returncode == 0
+    old_tip = _git(h.remote, "rev-parse", BRANCH)
+    # A non-`sec:` title propagated from the PR must not crash sentinel.sh.
+    _set_pr_title(h, "Security fixes")
+
+    h.push_base_commit("README.md")
+    result = h.run()
+
+    assert result.returncode == 0, result.stderr
+    payload = _payload(result.stdout)
+    assert payload["pr"]["number"] == 1
+    assert payload["pr"]["status"] == "rebased"
+    assert payload["summary"]["resolved"] == []
+    assert any("`sec:` prefix" in w for w in payload["warnings"]), payload["warnings"]
+    assert len(h.posts()) == 1
+    assert _git(h.remote, "rev-parse", BRANCH) != old_tip
+    _git(h.remote, "merge-base", "--is-ancestor", "main", BRANCH)
+    subjects = _git(h.remote, "log", "--format=%s", "main.." + BRANCH).splitlines()
+    assert subjects == [SENTINEL_SUBJECT]
+
+
+def test_failed_pr_lookup_keeps_existing_branch(tmp_path):
+    h = Harness(tmp_path)
+    h.add_advisory("vendor/alpha", "1.0.1", "GHSA-alpha-0001")
+    assert h.run().returncode == 0
+    old_tip = _git(h.remote, "rev-parse", BRANCH)
+
+    state = h.state()
+    state["fail_pulls_list"] = True
+    h.gh_state.write_text(json.dumps(state), encoding="utf-8")
+    h.add_advisory("vendor/beta", "2.0.1", "GHSA-beta-0001")
+    result = h.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "Failed to query existing durable PRs" in result.stderr
+    # The branch was reused, not rebuilt: the earlier commit is still there.
+    _git(h.remote, "merge-base", "--is-ancestor", old_tip, BRANCH)
+    subjects = _git(h.remote, "log", "--format=%s", "main.." + BRANCH).splitlines()
+    assert subjects == [SENTINEL_SUBJECT, SENTINEL_SUBJECT]
+    assert len(h.posts()) == 1

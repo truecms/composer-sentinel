@@ -1193,6 +1193,8 @@ def perform_run() -> Outcome:
 
     api_token = git_actor_token_value or os.environ.get("GITHUB_TOKEN")
     existing_pr_data: Optional[Dict[str, Any]] = None
+    # True only when GitHub confirmed whether an open durable PR exists.
+    pr_lookup_ok = False
     client: Optional[GitHubClient] = None
     if api_token:
         head_ref = f"{owner}:{branch_name}"
@@ -1219,13 +1221,17 @@ def perform_run() -> Outcome:
                 params={"head": head_ref, "state": "open"},
             )
             pulls = response.data if isinstance(response.data, list) else []
+            pr_lookup_ok = True
             if pulls:
                 existing_pr_data = pulls[0]
                 notice(
                     f"Detected existing durable PR #{existing_pr_data.get('number')} ({head_ref}); updating it in place"
                 )
         except GitHubError as exc:  # type: ignore[name-defined]
-            warning(f"Failed to query existing durable PRs: {exc}")
+            warning(
+                f"Failed to query existing durable PRs (status {exc.status}); "
+                "keeping the existing durable branch as-is"
+            )
     else:
         if legacy_policy_present and not settings_policy_present:
             warning(
@@ -1418,45 +1424,66 @@ def perform_run() -> Outcome:
         version_match = re.search(r"\d+\.\d+(?:\.\d+)?", str(php_requirement))
         runtime_info["php"] = version_match.group(0) if version_match else str(php_requirement)
 
-    if legacy_branch_candidate and (workspace / ".git").exists():
-        legacy_remote = run(
-            ["git", "ls-remote", "--heads", "origin", legacy_branch_candidate],
-            cwd=workspace,
-            capture_output=True,
-        )
-        if legacy_remote.stdout.strip():
-            notice(
-                f"Found legacy durable branch '{legacy_branch_candidate}'; marking for retirement"
-            )
-            branches_to_delete.append(legacy_branch_candidate)
-
-    # Branches created by older releases that renamed the durable branch to
-    # <prefix><vendor>_<package>[_<version>][_<N>pkgs]. Only branches whose tip
-    # commit was authored by Sentinel are retired.
+    # Retire branches left by older releases: the per-repo branch
+    # (<prefix><repo>) and renamed branches (<prefix><vendor>_<package>
+    # [_<version>][_<N>pkgs]) named after a package in composer.lock. A branch
+    # is retired only when its tip commit carries the Sentinel commit subject
+    # and both author and committer match the Sentinel git identity.
     renamed_legacy_branches: List[str] = []
     if client and (workspace / ".git").exists():
+        expected_name = os.environ.get("SENTINEL_GIT_NAME", "Composer Sentinel").strip().lower()
+        expected_email = os.environ.get("SENTINEL_GIT_EMAIL", "security-bot@truecms.invalid").strip().lower()
+
+        def is_sentinel_commit(sha: str, candidate: str) -> bool:
+            try:
+                data = client.request("GET", f"/repos/{repo}/commits/{sha}").data or {}
+            except GitHubError as exc:  # type: ignore[name-defined]
+                warning(f"Could not inspect branch '{candidate}' (status {exc.status}); leaving it in place")
+                return False
+            commit = data.get("commit") or {}
+            if not str(commit.get("message") or "").startswith(SENTINEL_COMMIT_SUBJECT):
+                return False
+            for role in ("author", "committer"):
+                person = commit.get(role) or {}
+                if (
+                    str(person.get("name") or "").strip().lower() != expected_name
+                    or str(person.get("email") or "").strip().lower() != expected_email
+                ):
+                    return False
+            return True
+
+        package_components = {
+            sanitize_branch_component(name.replace("/", "_"))
+            for name in load_lock_versions(composer_lock)
+        }
+        suffix_pattern = re.compile(r"^(?:\d+pkgs|v?\d[A-Za-z0-9.-]*(?:_\d+pkgs)?|dev-[A-Za-z0-9._-]+)$")
+
+        def is_renamed_branch(candidate: str) -> bool:
+            if not candidate.startswith(branch_prefix):
+                return False
+            rest = candidate[len(branch_prefix):]
+            for component in package_components:
+                if rest == component:
+                    return True
+                if rest.startswith(component + "_") and suffix_pattern.match(rest[len(component) + 1:]):
+                    return True
+            return False
+
         heads = run(
             ["git", "ls-remote", "--heads", "origin", f"refs/heads/{branch_prefix}*"],
             cwd=workspace,
             capture_output=True,
         )
-        renamed_pattern = re.compile(rf"^{re.escape(branch_prefix)}[A-Za-z0-9.-]+_[A-Za-z0-9._-]+$")
         for line in (heads.stdout or "").splitlines():
             sha, _, ref = line.partition("\t")
             candidate = ref.strip()[len("refs/heads/"):]
-            if (
-                not candidate
-                or candidate in {branch_name, legacy_branch_candidate, CONFIG_UPGRADE_BRANCH}
-                or not renamed_pattern.match(candidate)
-            ):
+            if not candidate or candidate in {branch_name, CONFIG_UPGRADE_BRANCH}:
                 continue
-            try:
-                commit = client.request("GET", f"/repos/{repo}/commits/{sha.strip()}").data or {}
-            except GitHubError as exc:  # type: ignore[name-defined]
-                warning(f"Could not inspect branch '{candidate}' (status {exc.status}); leaving it in place")
-                continue
-            message = str(((commit.get("commit") or {}).get("message")) or "")
-            if message.startswith(SENTINEL_COMMIT_SUBJECT):
+            if candidate == legacy_branch_candidate:
+                if is_sentinel_commit(sha.strip(), candidate):
+                    notice(f"Found legacy durable branch '{candidate}'; marking for retirement")
+                    branches_to_delete.append(candidate)
+            elif is_renamed_branch(candidate) and is_sentinel_commit(sha.strip(), candidate):
                 notice(f"Found renamed legacy durable branch '{candidate}'; marking for retirement")
                 renamed_legacy_branches.append(candidate)
 
@@ -1472,7 +1499,7 @@ def perform_run() -> Outcome:
             production_branch,
             repo,
             api_token,
-            reuse_existing=bool(existing_pr_data) or client is None,
+            reuse_existing=bool(existing_pr_data) or not pr_lookup_ok,
         )
         if existing_pr_data and not remote_branch_sha:
             warning(
@@ -2005,6 +2032,28 @@ def perform_run() -> Outcome:
                 pr_status = "updated"
         else:
             notice("No file changes detected; skipping commit and push")
+
+    # A rebase onto a moved base changes the tip without file changes; push
+    # it so the open PR does not fall behind the base branch.
+    if (
+        not pushed
+        and pr_status != "push-failed"
+        and sync_status == "clean"
+        and (existing_pr_data or not pr_lookup_ok)
+        and remote_branch_sha
+        and preferred_push_token
+    ):
+        head_sha = run(["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True).stdout.strip()
+        if head_sha and head_sha != remote_branch_sha:
+            notice(f"Durable branch '{branch_name}' was rebased onto {durable_base_branch}; pushing it")
+            pushed = push_branch(
+                workspace,
+                repo,
+                branch_name,
+                preferred_push_token,
+                expected_sha=remote_branch_sha,
+            )
+            pr_status = "rebased" if pushed else "push-failed"
 
     # Retire legacy branches once the stable branch carries the remediation,
     # or when there is nothing left to remediate.
