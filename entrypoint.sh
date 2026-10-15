@@ -695,22 +695,40 @@ def push_branch(
     return True
 
 
-def delete_remote_branches(workspace: Path, branches: List[str], keep: str, token: str) -> None:
+def delete_remote_branches(
+    workspace: Path,
+    branches: List[str],
+    keep: str,
+    token: str,
+    inspected_shas: Dict[str, str],
+) -> None:
+    """Delete remote branches, leased to the tip SHA that was inspected.
+
+    A branch that moved after inspection (or was never inspected) is kept.
+    """
     _auth_header = build_auth_header(token)
     for obsolete_branch in branches:
-        if obsolete_branch == keep:
+        expected_sha = inspected_shas.get(obsolete_branch)
+        if obsolete_branch == keep or not expected_sha:
             continue
-        run(
+        result = run(
             [
                 "git",
                 "-c", f"http.https://github.com/.extraheader={_auth_header}",
-                "push", "origin", f":refs/heads/{obsolete_branch}",
+                "push",
+                f"--force-with-lease=refs/heads/{obsolete_branch}:{expected_sha}",
+                "origin", f":refs/heads/{obsolete_branch}",
             ],
             cwd=workspace,
             capture_output=True,
             check=False,
         )
-        notice(f"Requested remote deletion of obsolete branch {obsolete_branch}")
+        if result.returncode == 0:
+            notice(f"Deleted obsolete branch {obsolete_branch}")
+        else:
+            warning(
+                f"Kept obsolete branch {obsolete_branch}: it changed after inspection or could not be deleted"
+            )
 
 
 SEC_TITLE_PREFIX = "sec: "
@@ -1430,6 +1448,7 @@ def perform_run() -> Outcome:
     # is retired only when its tip commit carries the Sentinel commit subject
     # and both author and committer match the Sentinel git identity.
     renamed_legacy_branches: List[str] = []
+    legacy_branch_shas: Dict[str, str] = {}
     if client and (workspace / ".git").exists():
         expected_name = os.environ.get("SENTINEL_GIT_NAME", "Composer Sentinel").strip().lower()
         expected_email = os.environ.get("SENTINEL_GIT_EMAIL", "security-bot@truecms.invalid").strip().lower()
@@ -1483,9 +1502,11 @@ def perform_run() -> Outcome:
                 if is_sentinel_commit(sha.strip(), candidate):
                     notice(f"Found legacy durable branch '{candidate}'; marking for retirement")
                     branches_to_delete.append(candidate)
+                    legacy_branch_shas[candidate] = sha.strip()
             elif is_renamed_branch(candidate) and is_sentinel_commit(sha.strip(), candidate):
                 notice(f"Found renamed legacy durable branch '{candidate}'; marking for retirement")
                 renamed_legacy_branches.append(candidate)
+                legacy_branch_shas[candidate] = sha.strip()
 
     remote_branch_sha: Optional[str] = None
     if not (workspace / ".git").exists():
@@ -2033,19 +2054,21 @@ def perform_run() -> Outcome:
         else:
             notice("No file changes detected; skipping commit and push")
 
-    # A rebase onto a moved base changes the tip without file changes; push
-    # it so the open PR does not fall behind the base branch.
+    # A rebase onto a moved base (or a rebuild from base after a failed
+    # rebase) changes the tip without file changes; push it so the open PR
+    # neither falls behind the base nor keeps a conflicting tip.
     if (
         not pushed
         and pr_status != "push-failed"
-        and sync_status == "clean"
+        and sync_status in {"clean", "rebuilt"}
         and (existing_pr_data or not pr_lookup_ok)
         and remote_branch_sha
         and preferred_push_token
     ):
         head_sha = run(["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True).stdout.strip()
         if head_sha and head_sha != remote_branch_sha:
-            notice(f"Durable branch '{branch_name}' was rebased onto {durable_base_branch}; pushing it")
+            action = "rebuilt from" if sync_status == "rebuilt" else "rebased onto"
+            notice(f"Durable branch '{branch_name}' was {action} {durable_base_branch}; pushing it")
             pushed = push_branch(
                 workspace,
                 repo,
@@ -2062,7 +2085,9 @@ def perform_run() -> Outcome:
         retire.extend(renamed_legacy_branches)
     if retire and (workspace / ".git").exists() and pr_status != "push-failed":
         if preferred_push_token:
-            delete_remote_branches(workspace, retire, branch_name, preferred_push_token)
+            delete_remote_branches(
+                workspace, retire, branch_name, preferred_push_token, legacy_branch_shas
+            )
         else:
             warning(
                 "Authentication token missing; unable to retire legacy durable branch(es)"
