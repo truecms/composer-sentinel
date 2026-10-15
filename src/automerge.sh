@@ -922,21 +922,26 @@ log("notice", f"Evaluating PR #{pr_number} ({html_url or 'no url'})")
 log("notice", f"Head ref '{head_ref}' @ {head_sha}")
 log("notice", f"Base ref '{base_ref}'")
 
-try:
-    files, truncated = api.list_pull_files(int(pr_number))
-    summary_state["files"] = files
-    summary_state["files_truncated"] = truncated
-    summary_state["files_error"] = None
-except GitHubError as exc:
-    log("warning", f"Failed to load pull request files: {exc}")
-    summary_state["files_error"] = str(exc)
-    finalize(
-        {"result": "skipped", "reason": "Failed to load pull request files.", "number": pr_number}
-    )
-files_problem = validate_changed_files(files, truncated)
-if files_problem:
-    log("warning", f"Refusing to merge PR #{pr_number}: {files_problem}")
-    finalize({"result": "blocked", "reason": files_problem, "number": pr_number})
+def enforce_composer_only_files() -> None:
+    """Load the PR file list and refuse the merge unless only Composer files change."""
+    try:
+        files, truncated = api.list_pull_files(int(pr_number))
+        summary_state["files"] = files
+        summary_state["files_truncated"] = truncated
+        summary_state["files_error"] = None
+    except GitHubError as exc:
+        log("warning", f"Failed to load pull request files: {exc}")
+        summary_state["files_error"] = str(exc)
+        finalize(
+            {"result": "skipped", "reason": "Failed to load pull request files.", "number": pr_number}
+        )
+    files_problem = validate_changed_files(files, truncated)
+    if files_problem:
+        log("warning", f"Refusing to merge PR #{pr_number}: {files_problem}")
+        finalize({"result": "blocked", "reason": files_problem, "number": pr_number})
+
+
+enforce_composer_only_files()
 
 if pr_base and base_ref and pr_base != base_ref:
     group("Re-target Pull Request")
@@ -951,6 +956,12 @@ if pr_base and base_ref and pr_base != base_ref:
     base = pr_data.get("base") or {}
     base_ref = base.get("ref")
     capture_pr_metadata(pr_data)
+    if (pr_data.get("head") or {}).get("sha") != head_sha:
+        finalize(
+            {"result": "skipped", "reason": "Pull request head changed during retarget.", "number": pr_number}
+        )
+    # The diff is relative to the base, so a new base can bring in other files.
+    enforce_composer_only_files()
 
 pr_data = wait_for_mergeable(api, int(pr_number))
 mergeable_state = pr_data.get("mergeable_state")
