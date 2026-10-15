@@ -311,6 +311,7 @@ def test_forced_push_failure_does_not_leak_token(tmp_path):
         "GITHUB_REPOSITORY": "truecms/example",
         "GITHUB_RUN_ID": "3501",
         "GITHUB_TOKEN": FAKE_TOKEN,
+        "GITHUB_ACTIONS": "true",
         "GITHUB_API_URL": "https://api.github.com",
         "PYTHONPATH": str(site_dir),
         "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
@@ -369,6 +370,21 @@ def test_git_push_helper_keeps_token_out_of_argv_and_errors(tmp_path):
         _assert_no_token(security.describe_exception(exc, [FAKE_TOKEN]))
     else:  # pragma: no cover
         raise AssertionError("expected CalledProcessError")
+
+
+def test_mask_secret_only_emits_under_github_actions(monkeypatch, capsys):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    security.mask_secret(FAKE_TOKEN)
+    monkeypatch.setenv("GITHUB_ACTIONS", "false")
+    security.mask_secret(FAKE_TOKEN)
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    security.mask_secret(FAKE_TOKEN)
+    err = capsys.readouterr().err
+    for form in FORMS:
+        assert f"::add-mask::{form}" in err
 
 
 def test_redaction_and_composer_env_helpers():

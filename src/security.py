@@ -101,7 +101,9 @@ def mask_secret(token: Optional[str], stream: Optional[TextIO] = None) -> None:
     GitHub masks the raw secret automatically but not the base64 encoding
     used in the basic auth header, so register both as defence in depth.
     """
-    if not token:
+    # Outside GitHub Actions nothing consumes ::add-mask::, so printing it
+    # would write the raw secret to the console instead of hiding it.
+    if not token or os.environ.get("GITHUB_ACTIONS") != "true":
         return
     out = stream or sys.stderr
     for value in _secret_variants(token):
