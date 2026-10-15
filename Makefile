@@ -3,7 +3,8 @@
 # Image/tag
 IMAGE ?= composer-sentinel
 
-# Fixture paths (relative)
+# Committed fixture source and ephemeral (gitignored) working copies
+FIXTURE_SRC := .tests/smoke/min-advisory
 FIXTURE_DIR := smoke-nogit/min-advisory
 REMOTE_REPO := smoke-nogit/min-advisory-remote.git
 
@@ -27,7 +28,9 @@ smoke-reset:
 	@rm -rf $(REMOTE_REPO)
 	@mkdir -p $(REMOTE_REPO)
 	@git -C $(REMOTE_REPO) init --bare -q
-	@rm -rf $(FIXTURE_DIR)/.git
+	@rm -rf $(FIXTURE_DIR)
+	@mkdir -p $(dir $(FIXTURE_DIR))
+	@cp -R $(FIXTURE_SRC) $(FIXTURE_DIR)
 	@cd $(FIXTURE_DIR) \
 		&& git init -q \
 		&& git config user.name "Sentinel Smoke" \
@@ -55,6 +58,8 @@ smoke-min: build
 		-v "$(abspath $(REMOTE_REPO))":/remote \
 		$(IMAGE) -lc 'git -C /target remote set-url origin /remote && /entrypoint.sh sentinel --output json' \
 		| awk 'BEGIN{p=0} /^\{\"pr\"/{p=1} p' | tee $(FIXTURE_DIR)/run-output.json
+	@jq -e '.summary.resolved | type == "array"' $(FIXTURE_DIR)/run-output.json >/dev/null \
+		|| { echo "[smoke-min] Invalid or missing sentinel JSON output"; exit 1; }
 	@echo "[smoke-min] Output saved to $(FIXTURE_DIR)/run-output.json"
 
 # Run the aggregator to exercise Renovate guard + PR section rendering (T011/T012)
@@ -65,4 +70,6 @@ smoke-agg: build
 		-v "$(abspath $(FIXTURE_DIR))":/data \
 		$(IMAGE) -lc '/workspace/src/sentinel.sh --request /data/run-request.json --output json' \
 		| tee $(FIXTURE_DIR)/agg-output.json
+	@jq -e '.summary.resolved | type == "array"' $(FIXTURE_DIR)/agg-output.json >/dev/null \
+		|| { echo "[smoke-agg] Invalid or missing aggregator JSON output"; exit 1; }
 	@echo "[smoke-agg] Output saved to $(FIXTURE_DIR)/agg-output.json"
