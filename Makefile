@@ -56,8 +56,8 @@ smoke-min: build
 		-e GITHUB_WORKSPACE=/target \
 		-v "$(abspath $(FIXTURE_DIR))":/target \
 		-v "$(abspath $(REMOTE_REPO))":/remote \
-		$(IMAGE) -lc 'git -C /target remote set-url origin /remote && /entrypoint.sh sentinel --output json' \
-		| awk 'BEGIN{p=0} /^\{\"pr\"/{p=1} p' | tee $(FIXTURE_DIR)/run-output.json
+		$(IMAGE) -lc 'git config --global --add safe.directory /target && git config --global --add safe.directory /remote && git -C /target remote set-url origin /remote && /entrypoint.sh sentinel --output json' \
+		| awk 'BEGIN{p=0} /^\{"pr"/{p=1} p' | tee $(FIXTURE_DIR)/run-output.json
 	@jq -e '.summary.resolved | type == "array"' $(FIXTURE_DIR)/run-output.json >/dev/null \
 		|| { echo "[smoke-min] Invalid or missing sentinel JSON output"; exit 1; }
 	@echo "[smoke-min] Output saved to $(FIXTURE_DIR)/run-output.json"
