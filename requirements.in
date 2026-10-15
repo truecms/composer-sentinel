@@ -1,0 +1,5 @@
+# Runtime Python dependencies baked into the action Docker image.
+# Regenerate requirements.txt with:
+#   uv pip compile requirements.in --python-version 3.11 --generate-hashes --universal -c requirements-dev.txt -o requirements.txt
+pyyaml
+jsonschema
