@@ -106,6 +106,12 @@ def _fake_urlopen(request, *args, **kwargs):
 if _state_path:
     import urllib.error  # noqa: F401
     urllib.request.urlopen = _fake_urlopen
+
+# This module shadows the repository's own sitecustomize; run it too.
+_repo_site = os.path.join(os.environ.get("FAKE_REPO_ROOT", ""), "sitecustomize.py")
+if os.path.isfile(_repo_site):
+    import runpy
+    runpy.run_path(_repo_site)
 '''
 
 FAKE_COMPOSER = r'''#!/usr/bin/env python3
@@ -261,7 +267,10 @@ class Harness:
             "GITHUB_RUN_ID": str(3000 + self.runs),
             "GITHUB_TOKEN": "fake-test-token",
             "PATH": f"{self.bin_dir}:{os.environ.get('PATH', '')}",
-            "PYTHONPATH": f"{self.site_dir}:{os.environ.get('PYTHONPATH', '')}",
+            # Listing ROOT after the fake keeps the entrypoint from prepending it
+            # (and its sitecustomize) ahead of the fake GitHub API.
+            "PYTHONPATH": f"{self.site_dir}:{ROOT}:{os.environ.get('PYTHONPATH', '')}",
+            "FAKE_REPO_ROOT": str(ROOT),
             "FAKE_GH_STATE": str(self.gh_state),
             "FAKE_GH_REMOTE": str(self.remote),
             "FAKE_ADVISORIES": str(self.advisories),
