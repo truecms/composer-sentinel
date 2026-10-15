@@ -57,15 +57,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y jq
 
+      - name: Verify image ships its own src/
+        run: |
+          docker run --rm --entrypoint bash composer-sentinel:ci \
+            -c 'test -x /workspace/src/sentinel.sh && test -f /workspace/src/render_pr.py'
+
+      # Only the request fixture is mounted (read-only, outside /workspace) so
+      # the smoke test exercises the src/ baked into the image, not the checkout.
       - name: Smoke-test entrypoint (sentinel JSON contract)
         run: |
           set -euo pipefail
           docker run --rm \
             -e GITHUB_TOKEN=dummy \
             -e SENTINEL_SKIP_RUNTIME_INSTALL=1 \
-            -v "$PWD":/workspace \
+            -v "$PWD/.tests/contract/fixtures":/fixtures:ro \
             composer-sentinel:ci \
-            sentinel --request .tests/contract/fixtures/sentinel-request.json --output json \
+            sentinel --request /fixtures/sentinel-request.json --output json \
             | tail -n 1 | tee /tmp/sentinel.json
           jq -e '.summary.resolved | type == "array"' /tmp/sentinel.json >/dev/null
           jq -e '.warnings | type == "array"' /tmp/sentinel.json >/dev/null
