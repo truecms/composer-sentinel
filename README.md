@@ -111,9 +111,17 @@ merge_policy:
   # Force mode still requires all required status checks to succeed; Sentinel
   # will refuse to merge if conflicts are present and will raise/update a GitHub
   # issue documenting the conflict for follow-up.
-  # Ensure the PAT owner supplying COMPOSER_SENTINEL_TOKEN can bypass branch
-  # protection ("Bypass branch protection rules" permission or bypass list entry);
-  # otherwise GitHub keeps the PR in mergeable_state='blocked'.
+  # Automerge only merges the durable PR when all of these hold:
+  #   - head branch is exactly the durable branch (deps/composer-sentinel or the
+  #     legacy deps/<repo>) in this repository (fork PRs are never selected);
+  #   - the PR author is the Sentinel actor (sentinel_actor below, the
+  #     `sentinel-actor` input, or by default the user the token authenticates as);
+  #   - only composer.json and composer.lock are changed;
+  #   - CI is green: with no `required-checks` input, the combined status and every
+  #     check run on the head commit must succeed (pending counts as not ready);
+  #     a head commit with no statuses and no check runs at all is merged.
+  # Branch protection still applies; do not give the token bypass permissions.
+  # sentinel_actor: security-bot
 
 unknown_severity:
   create_issue: true
