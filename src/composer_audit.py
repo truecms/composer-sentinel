@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Dict, Iterable
+from typing import Dict, Iterable, List
 
 AdvisoryMap = Dict[str, Dict[str, str]]
 
@@ -163,6 +163,29 @@ def parse_audit(raw: str) -> AdvisoryMap:
         }
 
     return advisories
+
+
+def parse_severities(raw: str) -> Dict[str, List[str]]:
+    """Return ``{package: [severity, ...]}`` covering every advisory per package.
+
+    ``parse_audit`` keeps one representative advisory per package; policy
+    thresholds must consider all of them.
+    """
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    blocks = data.get('advisories') if isinstance(data, dict) else None
+    if not isinstance(blocks, dict):
+        return {}
+    severities: Dict[str, List[str]] = {}
+    for package, entries in blocks.items():
+        values = [_normalize_severity(_coalesce(entry, 'severity')) for entry in _iter_entries(entries)]
+        if values:
+            severities[str(package)] = values
+    return severities
 
 
 def parse_abandoned(raw: str) -> Dict[str, str]:

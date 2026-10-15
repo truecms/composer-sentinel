@@ -94,10 +94,46 @@ def matches_any(package: str, patterns: Iterable[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern.strip().lower()) for pattern in patterns)
 
 
+def package_severities(
+    package: str,
+    advisory: Dict[str, Any],
+    severities: Optional[Dict[str, List[str]]] = None,
+) -> List[str]:
+    """Return the severities of every advisory reported for ``package``.
+
+    Prefers a per-package ``advisories`` list on the entry when present, then
+    the raw audit severities, then the entry's own (single) severity.
+    """
+    nested = advisory.get("advisories")
+    if isinstance(nested, list):
+        values = [str(item.get("severity") or "unknown") for item in nested if isinstance(item, dict)]
+        if values:
+            return values
+    if severities and severities.get(package):
+        return list(severities[package])
+    return [str(advisory.get("severity") or "unknown")]
+
+
+def highest_severity(values: Iterable[Any]) -> str:
+    """Return the highest ranked severity, or ``unknown`` when none rank."""
+    best = "unknown"
+    for value in values:
+        name = str(value or "").strip().lower()
+        if SEVERITY_RANK.get(name, 0) > SEVERITY_RANK.get(best, 0):
+            best = name
+    return best
+
+
 def filter_advisories(
-    advisories: Dict[str, Dict[str, Any]], policy: Any
+    advisories: Dict[str, Dict[str, Any]],
+    policy: Any,
+    severities: Optional[Dict[str, List[str]]] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
     """Split advisories into (kept, skipped) according to policy filters.
+
+    ``mode.min_severity`` is checked against every advisory of a package (see
+    ``package_severities``): the package is kept when any advisory meets the
+    threshold or cannot be ranked.
 
     Skipped entries use the same shape as other skipped advisories so they are
     rendered in the "Policy Exclusions" sections.
@@ -115,10 +151,14 @@ def filter_advisories(
         elif only and not matches_any(package, only):
             reason = "not-in-only-packages"
             justification = "Not listed in filters.only_packages"
-        elif not severity_meets_threshold(advisory.get("severity"), threshold):
+        elif threshold and not any(
+            severity_meets_threshold(value, threshold)
+            for value in package_severities(package, advisory, severities)
+        ):
             reason = "below-min-severity"
+            highest = highest_severity(package_severities(package, advisory, severities))
             justification = (
-                f"Severity '{advisory.get('severity', 'unknown')}' is below mode.min_severity '{threshold}'"
+                f"Highest severity '{highest}' is below mode.min_severity '{threshold}'"
             )
         if reason is None:
             kept[package] = advisory
@@ -309,6 +349,8 @@ __all__ = [
     "collect_renovate_signals",
     "ensure_pr",
     "filter_advisories",
+    "highest_severity",
+    "package_severities",
     "matches_any",
     "min_severity",
     "package_filters",
