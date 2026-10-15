@@ -44,6 +44,7 @@ class FakeGitHub:
         self.user = user if user is not None else {"login": ACTOR}
         self.merge_calls = []
         self.requests = []
+        self.files_after_retarget = None
 
 
 def make_handler(state: FakeGitHub):
@@ -105,7 +106,17 @@ def make_handler(state: FakeGitHub):
             return self._send(404, {"message": "unhandled"})
 
         def do_PATCH(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
             state.requests.append(("PATCH", self.path))
+            if "base" in body:
+                number = int(self.path.rsplit("/", 1)[1])
+                for pull in state.pulls:
+                    if pull["number"] == number:
+                        pull["base"]["ref"] = body["base"]
+                # The diff is computed against the new base.
+                if state.files_after_retarget is not None:
+                    state.files = state.files_after_retarget
             return self._send(200, {})
 
         def do_POST(self):
@@ -256,3 +267,26 @@ def test_pending_commit_status_blocks_merge_by_default(run_automerge):
     payload, _ = run_automerge(state)
     assert payload["result"] == "skipped"
     assert state.merge_calls == []
+
+
+def test_files_rechecked_after_retarget(run_automerge):
+    pull = make_pull()
+    pull["base"]["ref"] = "develop"
+    state = FakeGitHub([pull])
+    state.files_after_retarget = [
+        {"filename": "composer.lock"},
+        {"filename": "web/index.php"},
+    ]
+    payload, _ = run_automerge(state)
+    assert any(method == "PATCH" for method, _ in state.requests)
+    assert payload["result"] == "blocked"
+    assert "web/index.php" in payload["reason"]
+    assert state.merge_calls == []
+
+
+def test_retarget_with_composer_only_diff_still_merges(run_automerge):
+    pull = make_pull()
+    pull["base"]["ref"] = "develop"
+    state = FakeGitHub([pull])
+    payload, _ = run_automerge(state)
+    assert payload["result"] == "merged", payload
