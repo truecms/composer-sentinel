@@ -60,7 +60,7 @@ class AIPatchInvestigationSession:
         }
 
     @classmethod
-    def from_dict(cls, payload: Dict[str, Any]) -> "AIPatchInvestigationSession":
+    def from_dict(cls, payload: Dict[str, Any]) -> AIPatchInvestigationSession:
         return cls(
             session_id=UUID(payload["session_id"]),
             composer_command=payload["composer_command"],

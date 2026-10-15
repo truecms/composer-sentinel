@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Dict, Iterable
+from typing import Dict, Iterator
 
 AdvisoryMap = Dict[str, Dict[str, str]]
 
@@ -19,7 +19,7 @@ _SEVERITY_MAP = {
 }
 
 
-def _iter_entries(entries: object) -> Iterable[Dict[str, object]]:
+def _iter_entries(entries: object) -> Iterator[Dict[str, object]]:
     if isinstance(entries, dict):
         for value in entries.values():
             if isinstance(value, dict):
