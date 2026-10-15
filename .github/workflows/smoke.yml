@@ -8,14 +8,18 @@ on:
       - 'Makefile'
       - 'src/**'
       - 'entrypoint.sh'
-      - 'smoke-nogit/**'
+      - '.tests/smoke/**'
+      - '.github/workflows/smoke.yml'
+
+permissions:
+  contents: read
 
 permissions:
   contents: read
 
 jobs:
   smoke:
-    name: Smoke (non-voting)
+    name: Smoke
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -27,7 +31,6 @@ jobs:
 
       - name: Run smoke
         run: make smoke
-        continue-on-error: true
 
       - name: Upload smoke output
         if: always()

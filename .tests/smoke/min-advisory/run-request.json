@@ -1,0 +1,31 @@
+{
+  "repo": "smoke/min-advisory",
+  "run_id": "1001",
+  "policy_path": ".github/composer-sentinel-settings.yml",
+  "production_branch": "main",
+  "durable_pr": {"branch": "deps/min", "base": "main", "status": "updated"},
+  "sync": {"status": "fast-forward"},
+  "renovate_guard_mode": "warn",
+  "renovate_signals": {
+    "open_prs": [
+      {"number": 42, "title": "chore(deps): bump foo", "url": "https://github.com/example/repo/pull/42"}
+    ]
+  },
+  "composer_audit": {
+    "advisories": [
+      {
+        "package": "symfony/http-foundation",
+        "current_version": "6.3.0",
+        "target_version": "6.3.7",
+        "advisory_id": "PKSA-365x-2zjk-pt47",
+        "severity": "high",
+        "cve": "CVE-2025-64500",
+        "advisory_url": "https://symfony.com/blog/cve-2025-64500-incorrect-parsing-of-path-info-can-lead-to-limited-authorization-bypass",
+        "reported_at": "2025-11-12T11:09:14+00:00"
+      }
+    ],
+    "skipped": [],
+    "unknown": []
+  }
+}
+

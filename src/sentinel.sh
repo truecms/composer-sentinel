@@ -90,6 +90,7 @@ from typing import Any, Dict, Optional
 SRC_DIR = Path(os.environ.get("SENTINEL_SRC_DIR", Path(__file__).parent if "__file__" in dir() else "."))
 sys.path.insert(0, str(SRC_DIR))
 from security import is_allowed_token_env as _is_allowed_token_env  # type: ignore
+from yaml_util import minimal_yaml_load  # type: ignore
 
 if len(sys.argv) < 2:
     print("::error::Missing request path for sentinel", file=sys.stderr)
@@ -152,40 +153,6 @@ def resolve_pr_token(actor_block: Dict[str, Any]) -> Optional[str]:
     if fallback:
         return fallback
     return None
-
-
-def minimal_yaml_load(text: str) -> Dict[str, Any]:
-    root: Dict[str, Any] = {}
-    stack: list[tuple[int, Dict[str, Any]]] = [(0, root)]
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        key, sep, value = stripped.partition(":")
-        if not sep:
-            continue
-        value = value.lstrip()
-        while stack and indent < stack[-1][0]:
-            stack.pop()
-        current = stack[-1][1]
-        if not value:
-            nested: Dict[str, Any] = {}
-            current[key] = nested
-            stack.append((indent + 2, nested))
-            continue
-        if (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")
-        ):
-            parsed: Any = value[1:-1]
-        else:
-            lowered = value.lower()
-            if lowered in {"true", "false"}:
-                parsed = lowered == "true"
-            else:
-                parsed = value
-        current[key] = parsed
-    return root
 
 
 def extract_runtime_from_policy(path: Path) -> Optional[str]:
