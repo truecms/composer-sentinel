@@ -25,24 +25,20 @@ earlier would conflict with every one of those fixes.
   - The unused `sort_parent_candidates` helper is removed from
     `entrypoint.sh`. On 2.x the other reverse-dependency helpers
     (`build_revdep_graph`, `find_nearest_root_parent(s)` and
-    `map_to_parent_targets`) are still the live implementation, because 2.x
-    has no `src/remediation.py`. They move into the package in phase 2.
+    `map_to_parent_targets`) are still in use. 2.x's `src/remediation.py`
+    only provides `select_target_version`. The helpers move into the package
+    in phase 2.
   - The five `minimal_yaml_load` copies are replaced by `src/yaml_util.py`,
     which wraps PyYAML. A malformed policy file now gives `{}` (or the
     caller's existing error path) instead of a best-effort hand-parsed
     mapping.
-- **Bug fixed:** `src/sentinel.sh` crashed with a `NameError` when an existing
-  durable PR title had no `sec:` prefix. The warning was appended to
-  `warnings` before that list existed.
-
-### Known issue found in phase 1 (not fixed)
-
-`entrypoint.sh` builds the sentinel request at module level from
-`parent_mappings` and `warnings_list`. Both are local variables of
-`perform_run()`, so the `'x' in locals()` guards always fall back to `[]`.
-As a result, remediation warnings and parent-mapping rationale never reach
-the request. The lines are marked `# noqa: F821`. The fix is to return these
-values on `Outcome`, which belongs with the `perform_run()` split in phase 2.
+- **Regression test:** `src/sentinel.sh` used to crash with a `NameError`
+  when an existing durable PR title had no `sec:` prefix. That is fixed
+  upstream, and `test_durable_pr_title_warning.py` now guards it.
+- **Undefined names caught:** the embedded-Python lint found two in the
+  request builder, `parent_mappings` and `warnings_list`. They made
+  remediation warnings silently empty. Upstream has since fixed both by
+  carrying the values on `Outcome`.
 
 ## Phase 2 (after #34 to #40 merge)
 
