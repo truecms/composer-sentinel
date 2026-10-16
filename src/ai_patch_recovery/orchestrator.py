@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence
 from uuid import UUID
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sentinel_proc import run_command  # type: ignore  # noqa: E402
+
 from .client import OpenAIClient
 from .composer import GuardrailViolation, build_composer_command_sequence
 from .logging import append_log_entry, resolve_log_path
@@ -628,7 +631,7 @@ def _run_composer_command(
     args = shlex.split(command)
     # Composer plugins (e.g. composer-patches) run here, so never hand them
     # push/API tokens or the OpenAI key.
-    completed = subprocess.run(
+    completed = run_command(
         args,
         cwd=workspace,
         capture_output=True,
