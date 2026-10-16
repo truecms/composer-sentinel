@@ -1161,6 +1161,9 @@ if existing_title and not existing_title.lower().startswith("sec:"):
 if skip_existing_pr:
     pr_title = existing_title or pr_title
     dependency_updates = []
+elif existing_title and existing_title.lower().startswith("sec:"):
+    # The durable PR title accumulates entries across runs; prefer it.
+    pr_title = existing_title
 
 skipped_entries = [
     {
@@ -1237,6 +1240,10 @@ if sync_status == "conflict":
     skipped_entries = []
     unresolved_entries = []
     unknown_entries = []
+elif sync_status == "rebuilt":
+    annotations = [
+        f"Rebase from {base_branch_label} failed; durable branch rebuilt from {base_branch_label}",
+    ]
 elif sync_status == "fast-forward":
     annotations = [
         f"Rebase from {base_branch_label} completed",
@@ -1476,7 +1483,8 @@ if render_pr:
         warnings=warnings,
         ai_summary=ai_patch_result,
     )
-    if pr_section and pr_number_actual:
+    # Only record a run section when this run changed the durable PR.
+    if pr_section and pr_number_actual and status not in {"unchanged", "rebased", "push-failed"}:
         token_value = resolve_pr_token(git_actor_payload)
         if token_value:
             try:
