@@ -29,7 +29,7 @@ class PatchAdjustmentCandidate:
         }
 
     @classmethod
-    def from_dict(cls, payload: Dict[str, object]) -> "PatchAdjustmentCandidate":
+    def from_dict(cls, payload: Dict[str, object]) -> PatchAdjustmentCandidate:
         return cls(
             session_id=UUID(payload["session_id"]),
             original_patch_url=str(payload["original_patch_url"]),

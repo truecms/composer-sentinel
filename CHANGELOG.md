@@ -7,6 +7,12 @@ This document tracks notable changes to Composer Sentinel. Add new entries to th
 - Every entrypoint now validates the policy against `schemas/policy.schema.json` (shipped in the image with pinned `jsonschema`). By default each problem is a `::warning::` and the run continues with defaults; set `SENTINEL_POLICY_VALIDATION=error` (or the `policy-validation` input) to emit `::error` and exit 78. Invalid policies will fail the run by default starting in the next minor/major release.
 - Wired `mode.min_severity`, `mode.strategy`, `mode.abandoned`, `filters.exclude_packages`, `filters.only_packages`, `pr.title`, `pr.labels`, `pr.draft` and `renovate_guard.*` into the runtime.
 - The `renovate-guard-mode` input now defaults to empty so `renovate_guard.mode` from the policy applies; open Renovate PRs are detected by label and branch prefix.
+- Each release now publishes a prebuilt multi-arch `ghcr.io/truecms/composer-sentinel` image via the new `publish-image.yml` workflow. Actions still build the Dockerfile per run: the repository is private, and Docker action images are pulled without credentials, so switching `action.yml` to the image requires a public package first.
+- `composer update` and `composer require` run with `--no-install`; `composer audit --locked` runs once per phase.
+- All subprocess calls have per-command timeouts (configurable via `SENTINEL_TIMEOUT_*`).
+- Automerge reads required checks from paginated `GET /commits/{sha}/check-runs` instead of one request per check suite.
+- Example workflows set `timeout-minutes` and a `concurrency` group.
+- Runtime `apt-get` PHP install now logs a warning.
 
 ### Removed
 - Unused policy keys `self_update.*`, `sync.*`, `runtime.php.extensions` and `mode.strategy: lock-only`, the ignored `allow-self-update` input, and the unused `src/self_update.py`, `src/release_notes.py` and `templates/pr_body.md.tmpl`.

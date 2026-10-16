@@ -91,7 +91,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 SRC_DIR = Path(os.environ.get("SENTINEL_SRC_DIR", Path(__file__).parent if "__file__" in dir() else "."))
 sys.path.insert(0, str(SRC_DIR))
+from sentinel_proc import ai_recovery_timeout, run_command  # type: ignore
 from security import is_allowed_token_env as _is_allowed_token_env  # type: ignore
+from yaml_util import minimal_yaml_load  # type: ignore
 
 if len(sys.argv) < 2:
     print("::error::Missing request path for sentinel", file=sys.stderr)
@@ -154,40 +156,6 @@ def resolve_pr_token(actor_block: Dict[str, Any]) -> Optional[str]:
     if fallback:
         return fallback
     return None
-
-
-def minimal_yaml_load(text: str) -> Dict[str, Any]:
-    root: Dict[str, Any] = {}
-    stack: list[tuple[int, Dict[str, Any]]] = [(0, root)]
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        key, sep, value = stripped.partition(":")
-        if not sep:
-            continue
-        value = value.lstrip()
-        while stack and indent < stack[-1][0]:
-            stack.pop()
-        current = stack[-1][1]
-        if not value:
-            nested: Dict[str, Any] = {}
-            current[key] = nested
-            stack.append((indent + 2, nested))
-            continue
-        if (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")
-        ):
-            parsed: Any = value[1:-1]
-        else:
-            lowered = value.lower()
-            if lowered in {"true", "false"}:
-                parsed = lowered == "true"
-            else:
-                parsed = value
-        current[key] = parsed
-    return root
 
 
 def extract_runtime_from_policy(path: Path) -> Optional[str]:
@@ -785,11 +753,12 @@ def run_ai_patch_recovery(
                 args.extend(["--dry-run-response", str(response_path)])
 
         try:
-            result = subprocess.run(
+            result = run_command(
                 args,
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=ai_recovery_timeout(),
             )
         except FileNotFoundError as exc:
             warnings.append(
@@ -904,7 +873,7 @@ def run_ai_patch_recovery(
 
 def list_php_alternatives() -> list[str]:
     try:
-        proc = subprocess.run(
+        proc = run_command(
             ["update-alternatives", "--list", "php"],
             capture_output=True,
             text=True,
@@ -941,8 +910,15 @@ def install_php_runtime(version: str) -> bool:
                 file=sys.stderr,
             )
             return False
-        subprocess.run(["apt-get", "update"], check=True, capture_output=True, text=True)
-        subprocess.run(
+        print(
+            f"::warning::PHP {version_label} is not bundled in the Composer Sentinel image; "
+            "falling back to a runtime apt-get install. This adds several minutes and depends "
+            "on third-party package mirrors. Pin runtime.php to a bundled version (8.2, 8.3, 8.4) "
+            "or set SENTINEL_SKIP_RUNTIME_INSTALL=1 to disable.",
+            file=sys.stderr,
+        )
+        run_command(["apt-get", "update"], check=True, capture_output=True, text=True)
+        run_command(
             ["apt-get", "install", "-y", "--no-install-recommends", *packages],
             check=True,
             capture_output=True,
@@ -951,7 +927,7 @@ def install_php_runtime(version: str) -> bool:
         alternative_path = Path(f"/usr/bin/php{version_label}")
         if alternative_path.exists():
             priority = int(major) * 10 + int(minor)
-            subprocess.run(
+            run_command(
                 [
                     "update-alternatives",
                     "--install",
@@ -1050,7 +1026,7 @@ if requested_runtime:
                 desired_php = select_php_binary(requested_runtime, php_alternatives)
         if desired_php:
             try:
-                subprocess.run(
+                run_command(
                     ["update-alternatives", "--set", "php", desired_php],
                     check=True,
                     capture_output=True,
@@ -1058,7 +1034,7 @@ if requested_runtime:
                 )
                 runtime_info["binary"] = desired_php
                 try:
-                    version_proc = subprocess.run(
+                    version_proc = run_command(
                         ["php", "--version"],
                         capture_output=True,
                         text=True,
@@ -1194,6 +1170,9 @@ if (
 if skip_existing_pr:
     pr_title = existing_title or pr_title
     dependency_updates = []
+elif existing_title and existing_title.lower().startswith("sec:"):
+    # The durable PR title accumulates entries across runs; prefer it.
+    pr_title = existing_title
 
 skipped_entries = [
     {
@@ -1285,6 +1264,10 @@ if sync_status == "conflict":
     skipped_entries = []
     unresolved_entries = []
     unknown_entries = []
+elif sync_status == "rebuilt":
+    annotations = [
+        f"Rebase from {base_branch_label} failed; durable branch rebuilt from {base_branch_label}",
+    ]
 elif sync_status == "fast-forward":
     annotations = [
         f"Rebase from {base_branch_label} completed",
@@ -1342,7 +1325,7 @@ if guard_script and guard_script.exists():
         args = [str(guard_script), "check", "--mode", renovate_mode]
         if signals_path:
             args.extend(["--signals", str(signals_path)])
-        completed = subprocess.run(
+        completed = run_command(
             args,
             check=True,
             capture_output=True,
@@ -1452,7 +1435,7 @@ def sync_unknown_severity_issue(entries: list) -> Optional[int]:
         ) as handle:
             handle.write(json.dumps(issue_request))
             request_file = Path(handle.name)
-        completed = subprocess.run(
+        completed = run_command(
             [str(script), "sync", "--request", str(request_file), "--repo", repo],
             capture_output=True,
             text=True,
@@ -1524,7 +1507,8 @@ if render_pr:
         warnings=warnings,
         ai_summary=ai_patch_result,
     )
-    if pr_section and pr_number_actual:
+    # Only record a run section when this run changed the durable PR.
+    if pr_section and pr_number_actual and status not in {"unchanged", "rebased", "push-failed"}:
         token_value = resolve_pr_token(git_actor_payload)
         if token_value:
             try:

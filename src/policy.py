@@ -267,7 +267,9 @@ def collect_renovate_signals(
         for pr in page:
             if not isinstance(pr, dict):
                 continue
-            head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+            head = pr.get("head")
+            if not isinstance(head, dict):
+                head = {}
             branch = str(head.get("ref") or "")
             pr_labels = [
                 str(label.get("name"))
