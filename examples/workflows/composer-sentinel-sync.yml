@@ -9,6 +9,11 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  # Sync only pushes pr.base (not the durable branch), so it keeps its own group.
+  group: ${{ github.workflow }}-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   sync-base:
     strategy:
@@ -16,6 +21,7 @@ jobs:
         arch: [amd64, arm64]
       fail-fast: false
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm64' || 'ubuntu-latest' }}
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0

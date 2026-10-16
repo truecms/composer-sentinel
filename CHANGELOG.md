@@ -2,6 +2,15 @@
 
 This document tracks notable changes to Composer Sentinel. Add new entries to the top of the file and increment semantic versions starting at 1.0.0 for each completed feature or change.
 
+## [Unreleased]
+### Changed
+- Each release now publishes a prebuilt multi-arch `ghcr.io/truecms/composer-sentinel` image via the new `publish-image.yml` workflow. Actions still build the Dockerfile per run: the repository is private, and Docker action images are pulled without credentials, so switching `action.yml` to the image requires a public package first.
+- `composer update` and `composer require` run with `--no-install`; `composer audit --locked` runs once per phase.
+- All subprocess calls have per-command timeouts (configurable via `SENTINEL_TIMEOUT_*`).
+- Automerge reads required checks from paginated `GET /commits/{sha}/check-runs` instead of one request per check suite.
+- Example workflows set `timeout-minutes` and a `concurrency` group.
+- Runtime `apt-get` PHP install now logs a warning.
+
 ## [2.2.1] - 2026-10-15
 ### Changed
 - Aligned `Tag Release` with the default-branch version (gated on a successful `Tests` run) and removed the duplicate `update-major-tag.yml`.

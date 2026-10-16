@@ -13,6 +13,8 @@ import subprocess
 import sys
 from typing import Dict, Iterable, List, Mapping, Optional, TextIO
 
+from sentinel_proc import run_command  # type: ignore
+
 # ---------------------------------------------------------------------------
 # Token environment variable allowlist
 # ---------------------------------------------------------------------------
@@ -124,7 +126,7 @@ def git_push(
     no credentials.
     """
     cmd = ["git", "push", *args]
-    proc = subprocess.run(
+    proc = run_command(
         cmd,
         cwd=cwd,
         env=git_auth_env(token),
