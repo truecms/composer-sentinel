@@ -41,7 +41,8 @@ def validate_pull_identity(
     sentinel_actor: str,
 ) -> Optional[str]:
     """Return a refusal reason, or None when the PR is the Sentinel durable PR."""
-    head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+    head_raw = pull.get("head")
+    head: Dict[str, Any] = head_raw if isinstance(head_raw, dict) else {}
     head_ref = head.get("ref")
     candidates = [c for c in branch_candidates if isinstance(c, str) and c]
     if not candidates:

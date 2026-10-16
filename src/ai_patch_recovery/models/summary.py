@@ -31,7 +31,7 @@ class ActionSummarySnapshot:
         }
 
     @classmethod
-    def from_dict(cls, payload: Dict[str, object]) -> "ActionSummarySnapshot":
+    def from_dict(cls, payload: Dict[str, object]) -> ActionSummarySnapshot:
         return cls(
             session_id=UUID(payload["session_id"]),
             ai_used=bool(payload.get("ai_used", False)),

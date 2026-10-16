@@ -43,17 +43,17 @@ def _write_manual_response(path: Path) -> None:
 def _create_mock_composer(bin_dir: Path, expected_workspace: Path) -> Path:
     composer_path = bin_dir / "composer"
     composer_path.write_text(
-        """#!/usr/bin/env bash
+        f"""#!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "$PWD" != "{workspace}" ]]; then
+if [[ "$PWD" != "{expected_workspace}" ]]; then
   echo "Unexpected working directory: $PWD" >&2
   exit 2
 fi
 
 echo "Composer invoked" >&2
 exit 0
-""".format(workspace=expected_workspace),
+""",
         encoding="utf-8",
     )
     composer_path.chmod(0o755)

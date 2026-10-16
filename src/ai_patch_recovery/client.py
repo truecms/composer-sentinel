@@ -138,7 +138,7 @@ class OpenAIClient:
                 if attempt >= self._max_retries:
                     raise
                 self._sleep_fn(retry_after)
-            except (APITimeoutError, APIConnectionError, APIError) as exc:
+            except (APITimeoutError, APIConnectionError, APIError):
                 if attempt >= self._max_retries:
                     raise
                 self._sleep_fn(backoff_seconds)

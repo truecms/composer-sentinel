@@ -9,7 +9,7 @@ Composer Sentinel is a Docker-based GitHub Action that performs security-only Co
 
 ## Why Sentinel?
 - **Security-only focus** – updates Composer dependencies only when advisories or abandoned packages are flagged.
-- **Durable security PR** – maintains a single branch (e.g. `deps/<repo>`) that is rebased from production before every lockfile change.
+- **Durable security PR** – maintains one stable branch (`deps/composer-sentinel`, using the configured prefix) and one PR; later runs rebase it onto the base branch and update it in place, adding new fixes as new commits.
 - **Schema-first policy** – every entrypoint (`sentinel`, `automerge`, `sync`) validates `.github/composer-sentinel-settings.yml` against `schemas/policy.schema.json` before doing any work (Sentinel still reads the legacy `.github/composer-sentinel.yml` when the new file is absent).
 - **Always green workflows** – exits zero and emits `::warning::` annotations when manual follow-up is required (merge conflicts, policy exclusions, policy validation problems, rate limits, etc.). A missing sync workflow, `mode.abandoned: fail`, and invalid policies under `SENTINEL_POLICY_VALIDATION=error` are the exceptions and fail the run.
 - **Observability & traceability** – appends structured summaries to the durable PR and maintains a single "unknown severity" escalation issue.
@@ -36,18 +36,19 @@ schemas/
   integration/                # Pytest integration scenarios and fixtures
   unit/                       # Focused unit tests (rendering, validation, etc.)
   perf/                       # Performance guardrails (large lockfile)
+  smoke/                      # Committed fixtures for `make smoke`
 ```
 
 ## Smoke Demo (Local + CI)
 
 - Local quickstart:
-  - `make smoke` builds the Docker image, prepares a tiny Composer fixture that reliably triggers advisories, runs Sentinel end-to-end (T013/T014), and then runs the aggregator to demonstrate Renovate guard + PR summaries (T011/T012).
-  - Outputs JSON to `smoke-nogit/min-advisory/run-output.json`.
+  - `make smoke` builds the Docker image, copies the committed fixture in `.tests/smoke/min-advisory/` to a scratch directory, runs Sentinel end-to-end (T013/T014), and then runs the aggregator to demonstrate Renovate guard + PR summaries (T011/T012).
+  - Outputs JSON to `smoke-nogit/min-advisory/run-output.json` and `agg-output.json` (scratch directory, gitignored).
 
-- CI (non‑voting):
+- CI (blocking):
   - Workflow: `.github/workflows/smoke.yml`.
   - Triggers on PRs that touch the action or smoke fixtures and on manual dispatch.
-  - The “Run smoke” step uses `continue-on-error: true` so it never blocks merges; artifacts upload the JSON output for inspection.
+  - The job fails when either run does not produce valid Sentinel JSON; artifacts upload the JSON output for inspection.
 
 ## Prerequisites
 - GitHub repository with Composer-managed project and branch protection on your production branch (e.g. `main`).
@@ -334,6 +335,17 @@ Sentinel can hand Composer patch failures to the AI patch recovery helper. Provi
 - Third-party actions in this repository are pinned to full commit SHAs with a `# vX.Y.Z` comment. Resolve new SHAs with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (dereference annotated tags via `git/tags/<sha>`).
 - The Docker base image is pinned by digest in `Dockerfile`; bump it deliberately.
 - Python dependencies are pinned with hashes in `requirements.txt` (image runtime) and `requirements-dev.txt` (Tests workflow) and installed with `--require-hashes`. Edit the matching `.in` file and regenerate with the `uv pip compile` command noted at its top.
+
+### Prebuilt action image
+The actions currently build the `Dockerfile` on every run. A prebuilt image is also published so they can switch to `docker://ghcr.io/truecms/composer-sentinel:v2` once the package can be made public. `.github/workflows/publish-image.yml` builds a multi-arch (`linux/amd64`, `linux/arm64`) image and pushes `vX.Y.Z`. It moves the `vX` image tag only when that version is the newest release of its major, so rebuilding an older release never rolls consumers back. `release-tag.yml` moves the git `vX` tag only after the image is published, and a rerun on an already-tagged commit retries the publish. It runs automatically after `release-tag.yml` creates a release, when a maintainer pushes a `vX.Y.Z` tag, or manually via `workflow_dispatch` with an existing tag. The GHCR package must be **public**: Docker action images are pulled before any step runs, so consumer workflows cannot log in first.
+
+Rollout order when changing the image reference: publish the image for the current release (`workflow_dispatch`), confirm `docker pull ghcr.io/truecms/composer-sentinel:v2` works anonymously, then merge the `action.yml` change and release.
+
+### Runtime limits
+- Composer runs with `--no-install`; only `composer.json` and `composer.lock` change, and `composer audit --locked` checks the lockfile once before and once after remediation. `vendor/` is never required.
+- Every external command has a timeout. AI patch recovery sessions use `SENTINEL_TIMEOUT_AI_RECOVERY` (default 1800s). Override the others with `SENTINEL_TIMEOUT_COMPOSER` (default 900s), `SENTINEL_TIMEOUT_GIT` (300s), `SENTINEL_TIMEOUT_APT` (600s) or `SENTINEL_TIMEOUT_DEFAULT` (120s); `0` disables a limit. A timed-out command is reported as a warning and treated as a failure (exit 124).
+- The image bundles PHP 8.2, 8.3 and 8.4. Any other `runtime.php.version` triggers a slow runtime `apt-get` install with a warning; set `SENTINEL_SKIP_RUNTIME_INSTALL=1` to disable it.
+- The example workflows set `timeout-minutes`. Sentinel and automerge share the `composer-sentinel-<repo>` concurrency group (`cancel-in-progress: false`) so they queue instead of racing on the durable branch; sync only pushes `pr.base` and uses its own per-workflow group.
 
 ## Security Hardening
 
