@@ -13,7 +13,7 @@ setup_file() {
   [ "$status" -eq 0 ]
   payload="$(printf '%s\n' "$output" | tail -n 1)"
 
-  jq -e '.pr.number' <<<"$payload" >/dev/null
+  jq -e '.pr | has("number")' <<<"$payload" >/dev/null
   [ "$?" -eq 0 ]
 
   jq -e '.summary.resolved | type == "array"' <<<"$payload" >/dev/null
