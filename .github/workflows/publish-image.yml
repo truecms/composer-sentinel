@@ -76,7 +76,6 @@ jobs:
         run: |
           set -euo pipefail
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          git fetch --quiet --force --tags origin
           latest="$(git tag -l "${MAJOR}.*.*" --sort=-v:refname \
             | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found = 1 }')"
           # Only the newest release of a major may move the moving :vX image tag,
