@@ -6,18 +6,18 @@ inputs:
     description: "Path to the composer-sentinel policy file (defaults to .github/composer-sentinel-settings.yml)."
     required: false
     default: ".github/composer-sentinel-settings.yml"
+  policy-validation:
+    description: "Policy schema validation mode: warn (annotate and continue) or error (fail the run). Defaults to SENTINEL_POLICY_VALIDATION, else warn."
+    required: false
+    default: ""
   production-branch:
     description: "Branch to sync before applying updates."
     required: false
     default: ""
-  allow-self-update:
-    description: "Allow self-update workflow adjustments during the run."
-    required: false
-    default: "false"
   renovate-guard-mode:
-    description: "Renovate guard mode (off, warn, block)."
+    description: "Renovate guard mode (off, warn, block). Overrides renovate_guard.mode from the policy when set; defaults to the policy value, else warn."
     required: false
-    default: "warn"
+    default: ""
 branding:
   icon: "shield"
   color: "blue"
