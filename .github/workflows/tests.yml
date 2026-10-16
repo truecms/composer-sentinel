@@ -12,6 +12,9 @@ on:
       - 1.x
       - 2.x
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     strategy:
