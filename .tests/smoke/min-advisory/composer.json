@@ -2,7 +2,7 @@
   "name": "smoke/min-advisory",
   "type": "project",
   "require": {
-    "symfony/http-foundation": "6.3.0"
+    "symfony/http-foundation": "8.1.9"
   },
   "config": {
     "sort-packages": true
