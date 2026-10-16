@@ -68,7 +68,7 @@ class InvestigationStep:
         }
 
     @classmethod
-    def from_dict(cls, payload: Dict[str, Any]) -> "InvestigationStep":
+    def from_dict(cls, payload: Dict[str, Any]) -> InvestigationStep:
         sources = payload.get("sources") or []
         file_changes = payload.get("file_changes") or []
 

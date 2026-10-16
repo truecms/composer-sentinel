@@ -38,18 +38,19 @@ templates/
   integration/                # Pytest integration scenarios and fixtures
   unit/                       # Focused unit tests (rendering, validation, etc.)
   perf/                       # Performance guardrails (large lockfile)
+  smoke/                      # Committed fixtures for `make smoke`
 ```
 
 ## Smoke Demo (Local + CI)
 
 - Local quickstart:
-  - `make smoke` builds the Docker image, prepares a tiny Composer fixture that reliably triggers advisories, runs Sentinel end-to-end (T013/T014), and then runs the aggregator to demonstrate Renovate guard + PR summaries (T011/T012).
-  - Outputs JSON to `smoke-nogit/min-advisory/run-output.json`.
+  - `make smoke` builds the Docker image, copies the committed fixture in `.tests/smoke/min-advisory/` to a scratch directory, runs Sentinel end-to-end (T013/T014), and then runs the aggregator to demonstrate Renovate guard + PR summaries (T011/T012).
+  - Outputs JSON to `smoke-nogit/min-advisory/run-output.json` and `agg-output.json` (scratch directory, gitignored).
 
-- CI (non‑voting):
+- CI (blocking):
   - Workflow: `.github/workflows/smoke.yml`.
   - Triggers on PRs that touch the action or smoke fixtures and on manual dispatch.
-  - The “Run smoke” step uses `continue-on-error: true` so it never blocks merges; artifacts upload the JSON output for inspection.
+  - The job fails when either run does not produce valid Sentinel JSON; artifacts upload the JSON output for inspection.
 
 ## Prerequisites
 - GitHub repository with Composer-managed project and branch protection on your production branch (e.g. `main`).

@@ -333,7 +333,7 @@ def _maybe_validate_remediation_payload(payload: Dict[str, Any]) -> None:
 
     Behavior:
     - Disabled when `SENTINEL_VALIDATE_CONTRACTS` is one of {off,false,0}.
-    - "auto" (default): Validate when contracts and candidate objects are present. 
+    - "auto" (default): Validate when contracts and candidate objects are present.
       Report failures as warnings; never raise.
     - Strict modes {strict,enforce,true,1,fail}: Fail on validation errors by raising.
 
@@ -760,7 +760,7 @@ def render_run_section(
 
     parent_changes = tables.get("parent_changes", "")
     if parent_changes:
-        lines.extend(["", "### Parent Version Changes", parent_changes, ""]) 
+        lines.extend(["", "### Parent Version Changes", parent_changes, ""])
 
     skipped_section = tables.get("skipped", "")
     if skipped_section:
@@ -1273,7 +1273,7 @@ def _cmd_update_pr(args: _UpdateArgs) -> None:
             f"::error::{_escape_workflow_cmd(f'Failed to load pull request #{args.pr_number}: {exc}')}",
             file=sys.stderr,
         )
-        raise SystemExit(1)
+        raise SystemExit(1) from exc
 
     existing_body = pr.get("body") or ""
     existing_title = pr.get("title") or ""
@@ -1302,7 +1302,7 @@ def _cmd_update_pr(args: _UpdateArgs) -> None:
             f"::error::{_escape_workflow_cmd(f'Failed to update pull request #{args.pr_number}: {exc}')}",
             file=sys.stderr,
         )
-        raise SystemExit(1)
+        raise SystemExit(1) from exc
 
     print(json.dumps({"status": "updated", "body_length": len(new_body)}))
 

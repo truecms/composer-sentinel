@@ -117,7 +117,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         )
     except ValueError as exc:
         print(f"::error::{exc}", file=sys.stderr)
-        raise SystemExit(65)
+        raise SystemExit(65) from exc
 
     payload = {
         "branch": plan.branch,
