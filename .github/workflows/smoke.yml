@@ -10,6 +10,9 @@ on:
       - 'entrypoint.sh'
       - 'smoke-nogit/**'
 
+permissions:
+  contents: read
+
 jobs:
   smoke:
     name: Smoke (non-voting)
