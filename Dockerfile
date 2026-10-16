@@ -1,4 +1,5 @@
-FROM python:3.11-slim
+# Pinned by digest (multi-arch index for python:3.11-slim). Bump deliberately.
+FROM python:3.11-slim@sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG COMPOSER_VERSION=2.8.1
@@ -54,7 +55,9 @@ RUN curl -fsSLo /tmp/composer-setup.php https://getcomposer.org/installer \
     && rm -f /tmp/composer-setup.php /tmp/composer-setup.sig \
     && composer --version
 
-RUN pip install --no-cache-dir pyyaml
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt
 
 RUN curl -fsSLo /tmp/yq_linux_amd64 "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
     && curl -fsSLo /tmp/yq_checksums "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums" \
@@ -68,6 +71,7 @@ RUN curl -fsSLo /tmp/yq_linux_amd64 "https://github.com/mikefarah/yq/releases/do
 
 COPY entrypoint.sh /entrypoint.sh
 COPY src /workspace/src
+COPY schemas /workspace/schemas
 
 WORKDIR /workspace
 

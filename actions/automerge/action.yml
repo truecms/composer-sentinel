@@ -2,6 +2,10 @@ name: "Composer Sentinel Automerge"
 description: "Automerge durable Composer Sentinel security pull requests."
 author: "truecms"
 inputs:
+  policy-validation:
+    description: "Policy schema validation mode: warn (annotate and continue) or error (fail the run). Defaults to SENTINEL_POLICY_VALIDATION, else warn."
+    required: false
+    default: ""
   production-branch:
     description: "Primary production branch name."
     required: false
@@ -11,7 +15,11 @@ inputs:
     required: false
     default: "merge"
   required-checks:
-    description: "Comma-separated list of required status checks."
+    description: "Comma-separated list of required status checks. When empty, every status and check run on the PR head commit must succeed."
+    required: false
+    default: ""
+  sentinel-actor:
+    description: "GitHub login that must author the durable PR. Defaults to merge_policy.sentinel_actor, then the user the automerge token authenticates as."
     required: false
     default: ""
 branding:

@@ -1,21 +1,22 @@
 # Example policy for Composer Sentinel consumers
 # Copy into your repository and tailor to match your risk posture.
+# Validated against schemas/policy.schema.json at the start of every run.
 
 mode:
-  strategy: require          # require | update | lock-only
+  strategy: require          # require (may raise composer.json constraints) | update (composer.lock only)
   max_bump: patch            # patch | minor | major
   include_dev: false
-  min_severity: high         # low | medium | high | critical | unknown
+  min_severity: high         # low | medium | high | critical | unknown (unknown-severity advisories are always kept)
   abandoned: report          # ignore | report | fail
 
 filters:
-  exclude_packages: []
-  only_packages: []
+  exclude_packages: []       # names or globs, e.g. ["drupal/core*"]
+  only_packages: []          # when non-empty, only these advisories are remediated
 
 pr:
   branch_prefix: "deps/"
   base: main                 # durable PR targets this branch before merging
-  title: "sec: composer security updates"
+  title: "sec: composer security updates"  # omit to use "sec: <package> -> <version>, ..."
   labels: ["security", "automated"]
   draft: false
 
@@ -44,19 +45,6 @@ unknown_severity:
   assignees: []
 
 renovate_guard:
-  mode: warn                 # off | warn | block
+  mode: warn                 # off | warn | block (the renovate-guard-mode input overrides this)
   labels_to_detect: ["renovate"]
   branch_prefixes: ["renovate/"]
-
-self_update:
-  enabled: false
-  branch_prefix: "deps/update-action/"
-  workflow_glob: ".github/workflows/*.yml"
-  pin: major
-  action_repo: "truecms/composer-sentinel"
-
-sync:
-  enable: true
-  source_branch: main
-  mode: rebase               # rebase | merge
-  message: "chore: sync production into security branch before updates"

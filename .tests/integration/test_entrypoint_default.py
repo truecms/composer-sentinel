@@ -5,12 +5,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRYPOINT = ROOT / "entrypoint.sh"
+MINIMAL_POLICY = (
+    "mode:\n  strategy: require\n"
+    "runtime:\n  php:\n    version: '8.3'\n"
+    "production:\n  branch: main\n"
+)
 
 
 def test_entrypoint_generates_request_when_missing(tmp_path):
     policy = tmp_path / ".github" / "composer-sentinel-settings.yml"
     policy.parent.mkdir(parents=True)
-    policy.write_text("mode:\n  strategy: require\n", encoding="utf-8")
+    policy.write_text(MINIMAL_POLICY, encoding="utf-8")
 
     env = {
         **os.environ,
@@ -39,7 +44,7 @@ def test_entrypoint_generates_request_when_missing(tmp_path):
 def test_entrypoint_legacy_policy_fallback(tmp_path):
     legacy_policy = tmp_path / ".github" / "composer-sentinel.yml"
     legacy_policy.parent.mkdir(parents=True)
-    legacy_policy.write_text("mode:\n  strategy: require\n", encoding="utf-8")
+    legacy_policy.write_text(MINIMAL_POLICY, encoding="utf-8")
 
     env = {
         key: value
