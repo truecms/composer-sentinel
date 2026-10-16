@@ -12,6 +12,12 @@ This document tracks notable changes to Composer Sentinel. Add new entries to th
 - Unused policy keys `self_update.*`, `sync.*`, `runtime.php.extensions` and `mode.strategy: lock-only`, the ignored `allow-self-update` input, and the unused `src/self_update.py`, `src/release_notes.py` and `templates/pr_body.md.tmpl`.
 - README instructions for in-container `docker login` via `SENTINEL_DOCKER_*` (the image has no Docker CLI).
 
+## [2.2.1] - 2026-10-15
+### Changed
+- Aligned `Tag Release` with the default-branch version (gated on a successful `Tests` run) and removed the duplicate `update-major-tag.yml`.
+- Pinned the Docker base image by digest, Python dependencies (including openai/httpx) by version and hash, and GitHub Actions, the BuildKit image and the QEMU binfmt image by digest or commit SHA.
+- Documented commit SHA pinning as the recommended consumer setup.
+
 ## [2.2.0] - 2026-03-10
 ### Changed
 - Hardened Composer installer and yq binary downloads with signature and checksum verification.

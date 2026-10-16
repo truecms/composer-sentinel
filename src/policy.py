@@ -93,23 +93,17 @@ def matches_any(package: str, patterns: Iterable[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern.strip().lower()) for pattern in patterns)
 
 
-def package_severities(
-    package: str,
-    advisory: Dict[str, Any],
-    severities: Optional[Dict[str, List[str]]] = None,
-) -> List[str]:
-    """Return the severities of every advisory reported for ``package``.
+def package_severities(advisory: Dict[str, Any]) -> List[str]:
+    """Return the severities of every advisory parsed for a package.
 
-    Prefers a per-package ``advisories`` list on the entry when present, then
-    the raw audit severities, then the entry's own (single) severity.
+    Uses the per-package ``advisories`` list from ``parse_audit`` when present,
+    otherwise the entry's own severity.
     """
     nested = advisory.get("advisories")
     if isinstance(nested, list):
         values = [str(item.get("severity") or "unknown") for item in nested if isinstance(item, dict)]
         if values:
             return values
-    if severities and severities.get(package):
-        return list(severities[package])
     return [str(advisory.get("severity") or "unknown")]
 
 
@@ -126,7 +120,6 @@ def highest_severity(values: Iterable[Any]) -> str:
 def filter_advisories(
     advisories: Dict[str, Dict[str, Any]],
     policy: Any,
-    severities: Optional[Dict[str, List[str]]] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
     """Split advisories into (kept, skipped) according to policy filters.
 
@@ -152,10 +145,10 @@ def filter_advisories(
             justification = "Not listed in filters.only_packages"
         elif threshold and not any(
             severity_meets_threshold(value, threshold)
-            for value in package_severities(package, advisory, severities)
+            for value in package_severities(advisory)
         ):
             reason = "below-min-severity"
-            highest = highest_severity(package_severities(package, advisory, severities))
+            highest = highest_severity(package_severities(advisory))
             justification = (
                 f"Highest severity '{highest}' is below mode.min_severity '{threshold}'"
             )

@@ -24,6 +24,12 @@ from .models.session import (
 from .prompt import build_prompt_messages
 from .summary import render_action_summary
 
+try:
+    from security import composer_env as _composer_env  # type: ignore
+except ImportError:  # pragma: no cover - src/ not on sys.path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from security import composer_env as _composer_env  # type: ignore
+
 
 DEFAULT_FAILURE_SNIPPET = "Composer patch failure detected"
 
@@ -620,12 +626,15 @@ def _run_composer_command(
     log_entries: List[Dict[str, Any]],
 ) -> bool:
     args = shlex.split(command)
+    # Composer plugins (e.g. composer-patches) run here, so never hand them
+    # push/API tokens or the OpenAI key.
     completed = subprocess.run(
         args,
         cwd=workspace,
         capture_output=True,
         text=True,
         check=False,
+        env=_composer_env(),
     )
 
     outcome = "success" if completed.returncode == 0 else "error"
