@@ -12,7 +12,8 @@ fi
 HOST_SRC_DIR="${SCRIPT_DIR}/src"
 CONTAINER_SRC_DIR="/workspace/src"
 if [[ -d "${CONTAINER_SRC_DIR}" ]]; then
-  export COMPOSER_SENTINEL_ROOT="$( cd "${CONTAINER_SRC_DIR}/.." && pwd )"
+  COMPOSER_SENTINEL_ROOT="$( cd "${CONTAINER_SRC_DIR}/.." && pwd )"
+  export COMPOSER_SENTINEL_ROOT
 else
   export COMPOSER_SENTINEL_ROOT="${SCRIPT_DIR}"
 fi
@@ -178,40 +179,7 @@ from security import (  # type: ignore
 from render_pr import GitHubClient, GitHubError  # type: ignore
 from composer_audit import parse_audit
 from remediation import select_target_version as remediation_select_target_version  # type: ignore
-
-
-def _minimal_yaml_load(text: str) -> Dict[str, Any]:
-    root: Dict[str, Any] = {}
-    stack: List[Tuple[int, Dict[str, Any]]] = [(0, root)]
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        key, sep, value = stripped.partition(":")
-        if not sep:
-            continue
-        value = value.lstrip()
-        while stack and indent < stack[-1][0]:
-            stack.pop()
-        current = stack[-1][1]
-        if not value:
-            nested: Dict[str, Any] = {}
-            current[key] = nested
-            stack.append((indent + 2, nested))
-            continue
-        if (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")
-        ):
-            parsed: Any = value[1:-1]
-        else:
-            lowered = value.lower()
-            if lowered in {"true", "false"}:
-                parsed = lowered == "true"
-            else:
-                parsed = value
-        current[key] = parsed
-    return root
+from yaml_util import minimal_yaml_load  # type: ignore
 
 
 def _escape_workflow_cmd(value: str) -> str:
@@ -486,24 +454,6 @@ def sort_unknown_entries(entries: List[Dict[str, Any]]) -> None:
             _norm(e.get("cve")),
         )
     )
-
-def sort_parent_candidates(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Sort parent candidates deterministically.
-    Primary key: numeric distance asc (missing treated as large),
-    tie-breakers: name asc, type asc. Returns a new list.
-    """
-    def dist(c: Dict[str, Any]) -> int:
-        try:
-            return int(c.get("distance", 1_000_000))
-        except Exception:
-            return 1_000_000
-
-    return sorted(
-        candidates,
-        key=lambda c: (dist(c), _norm(c.get("name")), _norm(c.get("type"))),
-    )
-
-
 
 def package_advisories(package_entry: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Return every advisory parsed for a package (falls back to the entry)."""
@@ -875,7 +825,7 @@ def perform_run() -> Outcome:
             if isinstance(loaded, dict):
                 policy_data = loaded
         except ModuleNotFoundError:
-            minimal = _minimal_yaml_load(policy_path.read_text(encoding="utf-8"))
+            minimal = minimal_yaml_load(policy_path.read_text(encoding="utf-8"))
             if isinstance(minimal, dict):
                 policy_data = minimal
         except Exception as exc:  # pragma: no cover
@@ -2209,6 +2159,7 @@ ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
 from security import is_allowed_token_env as _is_allowed_token_env, validate_repo as _validate_repo  # type: ignore
+from yaml_util import minimal_yaml_load  # type: ignore
 
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 DEFAULT_BRANCH_PREFIX = "deps/"
@@ -2216,39 +2167,6 @@ DEFAULT_BRANCH_COMPONENT = "composer-sentinel"
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
-
-
-def minimal_yaml_load(text: str) -> Dict[str, Any]:
-    root: Dict[str, Any] = {}
-    stack = [(0, root)]
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        key, sep, value = stripped.partition(":")
-        if not sep:
-            continue
-        value = value.lstrip()
-        while stack and indent < stack[-1][0]:
-            stack.pop()
-        current = stack[-1][1]
-        if not value:
-            nested: Dict[str, Any] = {}
-            current[key] = nested
-            stack.append((indent + 2, nested))
-            continue
-        if (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")):
-            parsed: Any = value[1:-1]
-        else:
-            lowered = value.lower()
-            if lowered in {"true", "false"}:
-                parsed = lowered == "true"
-            else:
-                parsed = value
-        current[key] = parsed
-    return root
 
 
 def load_policy(path: Path) -> Dict[str, Any]:
@@ -2493,44 +2411,12 @@ ROOT_DIR = Path(os.environ.get("COMPOSER_SENTINEL_ROOT", Path.cwd()))
 SRC_DIR = ROOT_DIR / "src"
 sys.path.insert(0, str(SRC_DIR))
 from security import is_allowed_token_env as _is_allowed_token_env, validate_repo as _validate_repo  # type: ignore
+from yaml_util import minimal_yaml_load  # type: ignore
 
 DEFAULT_PRODUCTION_BRANCH = "main"
 DEFAULT_ACTOR_TOKEN_SECRET = "COMPOSER_SENTINEL_TOKEN"
 DEFAULT_POLICY_PATH = ".github/composer-sentinel-settings.yml"
 LEGACY_POLICY_PATH = ".github/composer-sentinel.yml"
-
-
-def minimal_yaml_load(text: str) -> Dict[str, Any]:
-    root: Dict[str, Any] = {}
-    stack = [(0, root)]
-    for raw_line in text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        key, sep, value = stripped.partition(":")
-        if not sep:
-            continue
-        value = value.lstrip()
-        while stack and indent < stack[-1][0]:
-            stack.pop()
-        current = stack[-1][1]
-        if not value:
-            nested: Dict[str, Any] = {}
-            current[key] = nested
-            stack.append((indent + 2, nested))
-            continue
-        if (value.startswith('"') and value.endswith('"')) or (
-            value.startswith("'") and value.endswith("'")):
-            parsed: Any = value[1:-1]
-        else:
-            lowered = value.lower()
-            if lowered in {"true", "false"}:
-                parsed = lowered == "true"
-            else:
-                parsed = value
-        current[key] = parsed
-    return root
 
 
 def load_policy(path: Path) -> Dict[str, Any]:
