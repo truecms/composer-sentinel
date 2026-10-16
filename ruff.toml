@@ -1,0 +1,26 @@
+# Ruff configuration. Phase 1 of issue #41: a baseline that passes on the
+# current code. Target py39 because tests run the scripts with the host
+# python3 (the image itself uses 3.11). Tighten the rule set once the
+# embedded Python moves into a package (see docs/refactor-plan.md).
+target-version = "py39"
+line-length = 120
+extend-exclude = ["specs", ".specify", "smoke-nogit"]
+
+[lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "B",   # flake8-bugbear
+  "UP",  # pyupgrade
+]
+ignore = [
+  "E501",   # long lines: handled case by case during phase 2
+  "UP006",  # typing.Dict/List -> builtins: mass rewrite deferred to phase 2
+  "UP035",  # deprecated typing imports: as above
+  "UP045",  # Optional[X] -> X | None: as above
+]
+
+[lint.per-file-ignores]
+# Tests add src/ to sys.path before importing modules under test.
+".tests/**/*.py" = ["E402"]
