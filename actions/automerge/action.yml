@@ -23,6 +23,6 @@ branding:
   color: "green"
 runs:
   using: "docker"
-  image: "docker://ghcr.io/truecms/composer-sentinel:v2"
+  image: "../../Dockerfile"
   args:
     - "automerge"
