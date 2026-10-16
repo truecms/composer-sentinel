@@ -14,9 +14,6 @@ on:
 permissions:
   contents: read
 
-permissions:
-  contents: read
-
 jobs:
   smoke:
     name: Smoke
