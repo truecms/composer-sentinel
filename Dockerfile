@@ -1,4 +1,5 @@
-FROM python:3.11-slim
+# Pinned by digest (multi-arch index for python:3.11-slim). Bump deliberately.
+FROM python:3.11-slim@sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce
 
 # TARGETARCH is supplied by BuildKit during multi-arch builds; fall back to amd64 when unset.
 ARG TARGETARCH
@@ -57,11 +58,11 @@ RUN curl -fsSLo /tmp/composer-setup.php https://getcomposer.org/installer \
     && rm -f /tmp/composer-setup.php /tmp/composer-setup.sig \
     && composer --version
 
-# Pin AI helper dependencies for reproducible Docker builds (updated 2025-10-07).
-RUN pip install --no-cache-dir \
-    pyyaml \
-    openai==2.2.0 \
-    httpx==0.28.1
+# Runtime Python dependencies (PyYAML plus the AI helper's openai/httpx),
+# pinned by version and hash in requirements.txt.
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt
 
 RUN set -eux; \
     YQ_ARCH="${TARGETARCH:-amd64}"; \
