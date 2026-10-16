@@ -178,13 +178,18 @@ def test_collect_renovate_signals_defaults_detect_renovate():
 
 
 def test_min_severity_considers_every_advisory_of_a_package():
-    advisories = {"vendor/a": {"advisory_id": "A-1", "severity": "low"}}
-    settings = {"mode": {"min_severity": "high"}}
+    def entry(*levels):
+        return {
+            "advisory_id": "A-1",
+            "severity": levels[0],
+            "advisories": [{"advisory_id": f"A-{i}", "severity": s} for i, s in enumerate(levels)],
+        }
 
-    kept, skipped = policy.filter_advisories(advisories, settings, {"vendor/a": ["low", "critical"]})
+    settings = {"mode": {"min_severity": "high"}}
+    kept, skipped = policy.filter_advisories({"vendor/a": entry("low", "critical")}, settings)
     assert list(kept) == ["vendor/a"] and skipped == []
 
-    kept, skipped = policy.filter_advisories(advisories, settings, {"vendor/a": ["low", "medium"]})
+    kept, skipped = policy.filter_advisories({"vendor/a": entry("low", "medium")}, settings)
     assert kept == {} and "Highest severity 'medium'" in skipped[0]["justification"]
 
 

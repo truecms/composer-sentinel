@@ -302,7 +302,7 @@ def test_strategy_update_never_touches_composer_json_constraints(tmp_path):
     payload = _payload(result)
 
     assert not any(entry[:1] == ["require"] for entry in log)
-    assert "vendor/pinned-c" in {item["package"] for item in payload["unknown_severity"]["items"]}
+    assert "vendor/pinned-c" in {item["package"] for item in payload["summary"]["unresolved"]}
 
 
 # --- mode.abandoned ----------------------------------------------------------------
