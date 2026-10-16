@@ -84,6 +84,7 @@ RUN set -eux; \
 
 COPY entrypoint.sh /entrypoint.sh
 COPY src /workspace/src
+COPY schemas /workspace/schemas
 
 WORKDIR /workspace
 

@@ -180,7 +180,8 @@ from security import (  # type: ignore
     mask_secret as _mask_secret,
 )
 from render_pr import GitHubClient, GitHubError  # type: ignore
-from composer_audit import parse_audit
+from composer_audit import parse_abandoned, parse_audit
+import policy as sentinel_policy  # type: ignore
 from remediation import select_target_version as remediation_select_target_version  # type: ignore
 from yaml_util import minimal_yaml_load  # type: ignore
 
@@ -499,6 +500,8 @@ class Outcome:
     git_actor_token_present: bool
     allow_auto_merge: bool
     force_auto_merge: bool
+    # Policy-derived request fields (renovate guard, PR settings, abandoned packages, ...)
+    extras: Dict[str, Any] = field(default_factory=dict)
     unresolved: List[Dict] = field(default_factory=list)
     parent_mappings: List[Dict[str, Any]] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
@@ -735,27 +738,20 @@ def ensure_pr(
     *,
     title: Optional[str] = None,
     body: Optional[str] = None,
+    labels: Optional[List[str]] = None,
+    draft: bool = False,
 ) -> Dict:
-    head_ref = f"{owner}:{branch}"
-    response = client.request(
-        "GET",
-        f"/repos/{repo}/pulls",
-        params={"head": head_ref, "state": "open"},
+    return sentinel_policy.ensure_pr(
+        client,
+        repo,
+        owner,
+        branch,
+        base,
+        title=title,
+        body=body,
+        labels=labels,
+        draft=draft,
     )
-    pulls = response.data or []
-    if pulls:
-        return pulls[0]
-    # Create a new PR with provided title/body (fallback to generic values)
-    return client.request(
-        "POST",
-        f"/repos/{repo}/pulls",
-        data={
-            "title": (title or "chore: composer security updates"),
-            "head": branch,
-            "base": base,
-            "body": (body or "Automated Composer Sentinel security updates."),
-        },
-    ).data or {}
 
 
 def maybe_create_configuration_upgrade_pr(
@@ -1123,6 +1119,39 @@ def perform_run() -> Outcome:
     else:
         notice("Automerge disabled by policy")
 
+    policy_strategy = sentinel_policy.strategy(policy_data)
+    policy_abandoned_mode = sentinel_policy.abandoned_mode(policy_data)
+    policy_min_severity = sentinel_policy.min_severity(policy_data)
+    policy_exclude_packages, policy_only_packages = sentinel_policy.package_filters(policy_data)
+    policy_pr_settings = sentinel_policy.pr_settings(policy_data)
+    renovate_settings = sentinel_policy.renovate_guard_settings(
+        policy_data,
+        os.environ.get("INPUT_RENOVATE_GUARD_MODE")
+        or os.environ.get("INPUT_RENOVATE-GUARD-MODE")
+        or "",
+    )
+    notice(f"Remediation strategy '{policy_strategy}' selected by policy")
+    if policy_min_severity:
+        notice(f"Only remediating advisories with severity '{policy_min_severity}' or higher")
+    if policy_exclude_packages:
+        notice("Excluding packages: " + ", ".join(policy_exclude_packages))
+    if policy_only_packages:
+        notice("Restricting remediation to packages: " + ", ".join(policy_only_packages))
+    notice(f"Renovate guard mode '{renovate_settings['mode']}'")
+
+    renovate_signals: Dict[str, Any] = {}
+    abandoned_packages: Dict[str, str] = {}
+    excluded_guard_warnings: List[str] = []
+    policy_skipped: List[Dict[str, Any]] = []
+
+    def build_extras() -> Dict[str, Any]:
+        return {
+            "renovate_guard_mode": renovate_settings["mode"],
+            "renovate_signals": renovate_signals,
+            "pr_settings": policy_pr_settings,
+            "abandoned": {"mode": policy_abandoned_mode, "packages": abandoned_packages},
+        }
+
     input_branch = (
         os.environ.get("INPUT_PRODUCTION_BRANCH")
         or os.environ.get("INPUT_PRODUCTION-BRANCH")
@@ -1225,11 +1254,49 @@ def perform_run() -> Outcome:
                 f"Failed to query existing durable PRs (status {exc.status}); "
                 "keeping the existing durable branch as-is"
             )
+        # The guard also applies to runs that update an open durable PR.
+        if renovate_settings["mode"] in {"warn", "block"}:
+            try:
+                renovate_signals = sentinel_policy.collect_renovate_signals(
+                    client,
+                    repo,
+                    labels_to_detect=renovate_settings["labels_to_detect"],
+                    branch_prefixes=renovate_settings["branch_prefixes"],
+                )
+            except GitHubError as exc:  # type: ignore[name-defined]
+                warning(f"Failed to query open Renovate pull requests: {exc}")
     else:
         if legacy_policy_present and not settings_policy_present:
             warning(
                 "Legacy Composer Sentinel policy detected but authentication token is unavailable; cannot open configuration upgrade PR"
             )
+
+    if renovate_settings["mode"] == "block" and renovate_signals.get("open_prs"):
+        warning(
+            f"Renovate guard blocked remediation: {len(renovate_signals['open_prs'])} open Renovate pull request(s)"
+        )
+        return Outcome(
+            resolved=[],
+            skipped=[],
+            unknown=[],
+            branch=branch_name,
+            pr_base=durable_base_branch,
+            pr_title=None,
+            pr_number=None,
+            pr_url=None,
+            pr_status="blocked-renovate",
+            sync_status="clean",
+            composer_version=None,
+            runtime=runtime_info,
+            production_branch=production_branch,
+            production_workflow_sync=workflow_sync_policy,
+            git_actor=git_actor_username,
+            git_actor_token_secret=git_actor_token_secret,
+            git_actor_token_present=bool(api_token),
+            allow_auto_merge=allow_auto_merge_policy,
+            force_auto_merge=force_auto_merge_policy,
+            extras=build_extras(),
+        )
 
     php_requirement = runtime_php_version
     php_requirement_source = "policy" if runtime_php_version else None
@@ -1535,6 +1602,9 @@ def perform_run() -> Outcome:
                     "--format=json",
                     "--no-interaction",
                     "--no-plugins",
+                    # Override the project's audit.abandoned setting so the JSON
+                    # always carries the abandoned block Sentinel needs to inspect.
+                    *(["--abandoned=report"] if policy_abandoned_mode != "ignore" else []),
                     *extra_args,
                 ],
                 cwd=workspace,
@@ -1542,13 +1612,16 @@ def perform_run() -> Outcome:
             )
             output = proc.stdout.strip()
             parsed: Dict[str, Dict[str, str]] = {}
-            if proc.returncode not in (0, 1):
+            # Composer audit exit code is a bitmask: 1 = vulnerable, 2 = abandoned.
+            if proc.returncode not in (0, 1, 2, 3):
                 warning(
                     f"composer audit{' ' + ' '.join(extra_args) if extra_args else ''} exited with {proc.returncode}: {proc.stderr.strip()}"
                 )
             if output:
                 try:
                     parsed = parse_audit(output)
+                    if policy_abandoned_mode != "ignore":
+                        abandoned_packages.update(parse_abandoned(output))
                 except json.JSONDecodeError as exc:
                     warning(
                         "Failed to parse composer audit output"
@@ -1629,6 +1702,64 @@ def perform_run() -> Outcome:
                 }
             )
 
+    def excluded_lock_changes(before: Dict[str, str]) -> List[str]:
+        after = load_lock_versions(composer_lock)
+        return [
+            f"{name} {before.get(name) or '(absent)'} -> {after.get(name) or '(removed)'}"
+            for name in sorted(set(before) | set(after))
+            if sentinel_policy.matches_any(name, policy_exclude_packages)
+            and before.get(name) != after.get(name)
+        ]
+
+    def run_composer_guarded(cmd: List[str], retry_cmd: List[str]) -> subprocess.CompletedProcess:
+        """Run a Composer update/require without changing excluded packages.
+
+        ``--with-all-dependencies`` may move packages matched by
+        filters.exclude_packages. When it does, composer.json/composer.lock are
+        restored and the command is retried without the flag; if excluded
+        packages still change, the files are restored and a failure returned.
+        """
+        if not policy_exclude_packages:
+            return run(cmd, cwd=workspace, capture_output=True)
+        snapshot = {
+            path: path.read_bytes() for path in (composer_json, composer_lock) if path.exists()
+        }
+
+        def restore() -> None:
+            for path, content in snapshot.items():
+                path.write_bytes(content)
+
+        before = load_lock_versions(composer_lock)
+        proc = run(cmd, cwd=workspace, capture_output=True)
+        if proc.returncode != 0:
+            return proc
+        changed = excluded_lock_changes(before)
+        if not changed:
+            return proc
+        warning(
+            f"composer {cmd[1]} changed excluded packages ({'; '.join(changed)}); "
+            "reverting and retrying without updating all dependencies"
+        )
+        restore()
+        proc = run(retry_cmd, cwd=workspace, capture_output=True)
+        retry_changed = excluded_lock_changes(before) if proc.returncode == 0 else []
+        if proc.returncode == 0 and not retry_changed:
+            message = (
+                f"Kept filters.exclude_packages unchanged by retrying composer {cmd[1]} "
+                f"without all dependencies (would have changed: {'; '.join(changed)})"
+            )
+            excluded_guard_warnings.append(message)
+            notice(message)
+            return proc
+        restore()
+        message = (
+            f"composer {cmd[1]} reverted: it would change packages matched by "
+            f"filters.exclude_packages ({'; '.join(retry_changed or changed)})"
+        )
+        excluded_guard_warnings.append(message)
+        warning(message)
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=message)
+
     def attempt_require_adjustment(
         package: str,
         advisory: Dict[str, str],
@@ -1658,20 +1789,19 @@ def perform_run() -> Outcome:
         notice(
             f"Running composer require {package}:{target_version} (previous constraint '{existing_constraint}')"
         )
-        require_proc = run(
-            [
-                "composer",
-                "require",
-                f"{package}:{target_version}",
-                "--update-with-all-dependencies",
-                "--no-install",
-                "--no-interaction",
-                "--no-progress",
-                "--no-scripts",
-                "--no-plugins",
-            ],
-            cwd=workspace,
-            capture_output=True,
+        require_cmd = [
+            "composer",
+            "require",
+            f"{package}:{target_version}",
+            "--update-with-all-dependencies",
+            "--no-install",
+            "--no-interaction",
+            "--no-progress",
+            "--no-scripts",
+            "--no-plugins",
+        ]
+        require_proc = run_composer_guarded(
+            require_cmd, [arg for arg in require_cmd if arg != "--update-with-all-dependencies"]
         )
         if require_proc.returncode != 0:
             warning(
@@ -1689,7 +1819,13 @@ def perform_run() -> Outcome:
         )
         return target_version
 
-    vulnerabilities = collect_audit_results()
+    audit_initial = collect_audit_results()
+    vulnerabilities, policy_skipped = sentinel_policy.filter_advisories(audit_initial, policy_data)
+    for entry in policy_skipped:
+        notice(
+            f"Policy skipped advisory {entry['advisory_id']} for {entry['package']} ({entry['reason']})"
+        )
+    policy_skipped_packages = {entry["package"] for entry in policy_skipped}
 
     if vulnerabilities:
         for package, advisory in vulnerabilities.items():
@@ -1704,6 +1840,13 @@ def perform_run() -> Outcome:
     resolved: List[Dict] = []
     skipped: List[Dict] = []
     skipped_advisory_keys: Set[Tuple[str, str]] = set()
+    for entry in policy_skipped:
+        skip_advisories(
+            entry["package"],
+            audit_initial.get(entry["package"]) or entry,
+            entry["reason"],
+            entry["justification"],
+        )
     initial_vulnerabilities = dict(vulnerabilities)
     warnings_list: List[str] = []
     parent_mappings: List[Dict[str, Any]] = []
@@ -1722,6 +1865,20 @@ def perform_run() -> Outcome:
         mapping_log: List[str] = []
         for pkg in sorted(vulnerabilities.keys()):
             targets = map_to_parent_targets(pkg, root_union, revdep) if parent_mode == "auto" else [pkg]
+            if policy_exclude_packages and targets:
+                allowed_targets = [
+                    t for t in targets if not sentinel_policy.matches_any(t, policy_exclude_packages)
+                ]
+                if not allowed_targets:
+                    skip_advisories(
+                        pkg,
+                        vulnerabilities[pkg],
+                        "excluded-package",
+                        "Every remediation target matched filters.exclude_packages: " + ", ".join(targets),
+                    )
+                    policy_skipped_packages.add(pkg)
+                    continue
+                targets = allowed_targets
             for t in targets:
                 if t:
                     target_set.add(t)
@@ -1784,10 +1941,8 @@ def perform_run() -> Outcome:
                 "--no-plugins",
                 *packages,
             ]
-            update_proc = run(
-                update_cmd,
-                cwd=workspace,
-                capture_output=True,
+            update_proc = run_composer_guarded(
+                update_cmd, [arg for arg in update_cmd if arg != "--with-all-dependencies"]
             )
             update_attempted = True
             if update_proc.returncode != 0:
@@ -1824,7 +1979,15 @@ def perform_run() -> Outcome:
                 + ", ".join(sorted(unchanged))
             )
 
-    remaining = collect_audit_results()
+    def collect_remaining() -> Dict[str, Dict[str, str]]:
+        # Advisories skipped by policy filters are reported as exclusions, not as unresolved.
+        return {
+            package: entry
+            for package, entry in collect_audit_results().items()
+            if package not in policy_skipped_packages
+        }
+
+    remaining = collect_remaining()
 
     if vulnerabilities:
         unresolved_packages = {
@@ -1833,7 +1996,17 @@ def perform_run() -> Outcome:
             if package in remaining
             and not any(item.get("package") == package for item in skipped)
         }
-        if unresolved_packages and locals().get("update_attempted", False):
+        if (
+            unresolved_packages
+            and locals().get("update_attempted", False)
+            and policy_strategy != "require"
+        ):
+            notice(
+                "mode.strategy 'update' leaves composer.json constraints untouched; "
+                "skipping composer require fallback for: "
+                + ", ".join(sorted(unresolved_packages.keys()))
+            )
+        elif unresolved_packages and locals().get("update_attempted", False):
             notice(
                 "Initial update left unresolved advisories: "
                 + ", ".join(sorted(unresolved_packages.keys()))
@@ -1849,7 +2022,7 @@ def perform_run() -> Outcome:
                         f"Adjusted requirement for {package}; new target version {updated}"
                     )
             versions_after = load_lock_versions(composer_lock)
-            remaining = collect_audit_results()
+            remaining = collect_remaining()
 
     if remaining:
         warning(
@@ -1969,7 +2142,7 @@ def perform_run() -> Outcome:
             # Merge with entries already listed on the open PR unless the
             # branch was rebuilt from base (old entries may be stale then).
             title_seed = durable_title if sync_status != "rebuilt" else None
-            expected_title = build_durable_title(title_seed, resolved)
+            expected_title = policy_pr_settings["title"] or build_durable_title(title_seed, resolved)
             if preferred_push_token:
                 pushed = push_branch(
                     workspace,
@@ -1992,6 +2165,8 @@ def perform_run() -> Outcome:
                             durable_base_branch,
                             title=expected_title,
                             body=None,
+                            labels=policy_pr_settings["labels"],
+                            draft=policy_pr_settings["draft"],
                         )
                         pr_number = pr.get("number") if pr else None
                         pr_url = pr.get("html_url") if pr else None
@@ -2059,7 +2234,7 @@ def perform_run() -> Outcome:
         unknown=unknown,
         unresolved=unresolved,
         parent_mappings=parent_mappings,
-        warnings=warnings_list,
+        warnings=warnings_list + excluded_guard_warnings,
         branch=branch_name,
         pr_base=durable_base_branch,
         pr_title=durable_title,
@@ -2076,6 +2251,7 @@ def perform_run() -> Outcome:
         git_actor_token_present=actor_token_available,
         allow_auto_merge=allow_auto_merge_policy,
         force_auto_merge=force_auto_merge_policy,
+        extras=build_extras(),
     )
 
 
@@ -2268,14 +2444,6 @@ payload = {
     "pr_base": outcome.pr_base,
     "policy_path": str(policy_path),
     "policy_hash": policy_hash,
-    "allow_self_update": (
-        (
-            os.environ.get("INPUT_ALLOW_SELF_UPDATE")
-            or os.environ.get("INPUT_ALLOW-SELF-UPDATE")
-            or "false"
-        ).lower()
-        == "true"
-    ),
     "composer_version": outcome.composer_version,
     "composer_audit": {
         "advisories": outcome.resolved,
@@ -2298,14 +2466,8 @@ payload = {
     "parent_mappings": outcome.parent_mappings,
     # Propagate any actionable warnings captured during remediation
     "warnings": outcome.warnings,
-    "renovate_guard_mode": (
-        os.environ.get("INPUT_RENOVATE_GUARD_MODE")
-        or os.environ.get("INPUT_RENOVATE-GUARD-MODE")
-        or "off"
-    ),
-      "renovate_signals": {},
-      # Feature toggle: parent remediation mode ('auto' by default, 'off' to disable)
-      "parent_remediation_mode": parent_mode,
+    # Feature toggle: parent remediation mode ('auto' by default, 'off' to disable)
+    "parent_remediation_mode": parent_mode,
     "durable_pr": {
         "branch": outcome.branch,
         "base": outcome.pr_base,
@@ -2315,6 +2477,8 @@ payload = {
         "title": outcome.pr_title,
     },
 }
+# Policy-derived fields: renovate_guard_mode, renovate_signals, pr_settings, abandoned.
+payload.update(outcome.extras)
 
 ai_patch_payload = _build_ai_patch_payload(workspace)
 if ai_patch_payload:
@@ -2723,6 +2887,24 @@ output_path.write_text(json.dumps(payload), encoding="utf-8")
 PY
 }
 
+# Validate the consumer policy against schemas/policy.schema.json before doing
+# any work. Mode comes from the `policy-validation` input or
+# SENTINEL_POLICY_VALIDATION (default `warn`):
+#   warn  - one ::warning:: per problem; the run continues with runtime defaults.
+#   error - one ::error:: per problem; the run stops with exit 78.
+validate_policy() {
+  local validator="${COMPOSER_SENTINEL_ROOT}/src/validate_policy.py"
+  local schema="${COMPOSER_SENTINEL_ROOT}/schemas/policy.schema.json"
+  if [[ ! -f "${validator}" || ! -f "${schema}" ]]; then
+    echo "::error::Policy validator or schema missing (${validator}, ${schema})" >&2
+    exit 70
+  fi
+  if ! python3 "${validator}" --from-env --schema "${schema}" >&2; then
+    echo "::error::Composer Sentinel policy is invalid; fix the errors above and rerun." >&2
+    exit 78
+  fi
+}
+
 main() {
   if [[ $# -lt 1 ]]; then
     echo "::error::Missing command. Expected 'sentinel', 'automerge', or 'sync'." >&2
@@ -2733,6 +2915,12 @@ main() {
   shift || true
 
   setup_ai_environment
+
+  case "${command}" in
+    sentinel|automerge|sync)
+      validate_policy
+      ;;
+  esac
 
   case "${command}" in
     sentinel)
