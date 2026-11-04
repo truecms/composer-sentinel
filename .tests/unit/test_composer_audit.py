@@ -157,3 +157,42 @@ def test_parse_audit_multi_advisory_dict_entries_preserve_order_for_equal_severi
 
     assert entry["advisory_id"] == "A-3"
     assert [item["advisory_id"] for item in entry["advisories"]] == ["A-3", "A-1", "A-2"]
+
+
+# --- evaluate_audit (issue #67) ------------------------------------------------------
+from composer_audit import evaluate_audit  # noqa: E402
+
+ADVISORY = {"advisories": {"pkg/a": [{"advisoryId": "GHSA-1", "severity": "high"}]}}
+
+
+def test_evaluate_audit_accepts_valid_bitmask_exit_codes():
+    clean = evaluate_audit(0, json.dumps({"advisories": []}))
+    assert clean.ok and clean.advisories == {}
+    found = evaluate_audit(1, json.dumps(ADVISORY))
+    assert found.ok and list(found.advisories) == ["pkg/a"]
+    abandoned = evaluate_audit(2, json.dumps({"advisories": {}, "abandoned": {"pkg/old": "pkg/new"}}))
+    assert abandoned.ok and abandoned.abandoned == {"pkg/old": "pkg/new"}
+    both = evaluate_audit(3, json.dumps({**ADVISORY, "abandoned": {"pkg/old": None}}))
+    assert both.ok and both.advisories and both.abandoned == {"pkg/old": ""}
+
+
+def test_evaluate_audit_rejects_untrustworthy_output():
+    cases = [
+        (124, json.dumps(ADVISORY), "exited with 124"),
+        (100, "", "exited with 100"),
+        (0, "", "no JSON output"),
+        (0, "   ", "no JSON output"),
+        (1, '{"advisories": {', "not valid JSON"),
+        (0, json.dumps([]), "not an object"),
+        (0, json.dumps({"abandoned": {}}), "missing 'advisories'"),
+        (0, json.dumps({"advisories": ["x"]}), "'advisories' is not an object"),
+        (0, json.dumps({"advisories": {"pkg/a": "x"}}), "not a list"),
+        (0, json.dumps({"advisories": {"pkg/a": ["x"]}}), "non-object entry"),
+        (0, json.dumps({"advisories": {}, "abandoned": "x"}), "'abandoned' is not an object"),
+        (1, json.dumps({"advisories": {}}), "reported no advisories"),
+    ]
+    for code, stdout, message in cases:
+        result = evaluate_audit(code, stdout, "boom")
+        assert not result.ok, (code, stdout)
+        assert result.advisories == {}
+        assert message in result.error, (result.error, message)

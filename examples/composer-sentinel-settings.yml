@@ -4,7 +4,7 @@
 
 mode:
   strategy: require          # require (may raise composer.json constraints) | update (composer.lock only)
-  max_bump: patch            # patch | minor | major
+  max_bump: patch            # patch | minor | major (applies to every package composer.lock changes)
   include_dev: false
   min_severity: high         # low | medium | high | critical | unknown (unknown-severity advisories are always kept)
   abandoned: report          # ignore | report | fail
