@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List
 
 AdvisoryMap = Dict[str, Dict[str, Any]]
@@ -197,6 +198,80 @@ def parse_audit(raw: str) -> AdvisoryMap:
         advisories[str(package)] = primary
 
     return advisories
+
+
+@dataclass
+class AuditResult:
+    """Outcome of one ``composer audit --format=json`` invocation.
+
+    ``ok`` is False whenever the output cannot be trusted (unexpected exit
+    code, empty or malformed JSON, invalid structure); ``advisories`` is then
+    empty and must not be read as "no advisories".
+    """
+
+    ok: bool
+    advisories: AdvisoryMap = field(default_factory=dict)
+    abandoned: Dict[str, str] = field(default_factory=dict)
+    error: str = ''
+
+
+# Composer audit exit codes are a bitmask: 1 = vulnerable, 2 = abandoned.
+AUDIT_EXIT_VULNERABLE = 1
+VALID_AUDIT_EXIT_CODES = frozenset({0, 1, 2, 3})
+
+
+def _structure_error(data: object) -> str:
+    if not isinstance(data, dict):
+        return 'top-level JSON value is not an object'
+    if 'advisories' not in data:
+        return "missing 'advisories' key"
+    blocks = data.get('advisories')
+    # PHP encodes an empty map as [], so an empty list means "no advisories".
+    if isinstance(blocks, list) and not blocks:
+        return ''
+    if not isinstance(blocks, dict):
+        return "'advisories' is not an object"
+    for package, entries in blocks.items():
+        if not isinstance(entries, (list, dict)):
+            return f"advisories for {package} are not a list"
+        values = entries.values() if isinstance(entries, dict) else entries
+        if any(not isinstance(entry, dict) for entry in values):
+            return f"advisories for {package} contain a non-object entry"
+    abandoned = data.get('abandoned')
+    if abandoned is not None and not isinstance(abandoned, (dict, list)):
+        return "'abandoned' is not an object"
+    return ''
+
+
+def evaluate_audit(returncode: int, stdout: str, stderr: str = '') -> AuditResult:
+    """Interpret a ``composer audit --format=json`` run.
+
+    Exit codes 0-3 are valid; anything else (including the timeout code 124
+    and Composer transport errors) is a failure. The JSON must be an object
+    with an ``advisories`` map. Exit code bit 1 must agree with the parsed
+    findings: a vulnerable exit status without parseable advisories fails.
+    """
+    detail = (stderr or '').strip().splitlines()
+    tail = f": {detail[-1][:200]}" if detail else ''
+    if returncode not in VALID_AUDIT_EXIT_CODES:
+        return AuditResult(ok=False, error=f"composer audit exited with {returncode}{tail}")
+    raw = (stdout or '').strip()
+    if not raw:
+        return AuditResult(ok=False, error=f"composer audit produced no JSON output{tail}")
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        return AuditResult(ok=False, error=f"composer audit output is not valid JSON: {exc}")
+    problem = _structure_error(data)
+    if problem:
+        return AuditResult(ok=False, error=f"composer audit output has an unexpected structure: {problem}")
+    advisories = parse_audit(raw)
+    if returncode & AUDIT_EXIT_VULNERABLE and not advisories:
+        return AuditResult(
+            ok=False,
+            error=f"composer audit exited with {returncode} (vulnerable) but reported no advisories",
+        )
+    return AuditResult(ok=True, advisories=advisories, abandoned=parse_abandoned(raw))
 
 
 def parse_abandoned(raw: str) -> Dict[str, str]:

@@ -73,6 +73,18 @@ def strategy(policy: Any) -> str:
     return "require"
 
 
+def max_bump(policy: Any) -> str:
+    value = _section(policy, "mode").get("max_bump")
+    if isinstance(value, str) and value.strip().lower() in {"patch", "minor", "major"}:
+        return value.strip().lower()
+    return "patch"
+
+
+def include_dev(policy: Any) -> bool:
+    """``mode.include_dev``: audit and remediate require-dev packages (default False)."""
+    return _section(policy, "mode").get("include_dev") is True
+
+
 def abandoned_mode(policy: Any) -> str:
     value = _section(policy, "mode").get("abandoned")
     if isinstance(value, str) and value.strip().lower() in {"ignore", "report", "fail"}:
@@ -297,6 +309,8 @@ __all__ = [
     "ensure_pr",
     "filter_advisories",
     "highest_severity",
+    "include_dev",
+    "max_bump",
     "package_severities",
     "matches_any",
     "min_severity",

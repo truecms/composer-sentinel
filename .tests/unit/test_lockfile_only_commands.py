@@ -18,6 +18,8 @@ def test_update_and_require_skip_vendor_install():
 
 
 def test_audit_runs_once_against_lockfile():
-    calls = re.findall(r"run_audit\((\[[^\]]*\])\)", ENTRYPOINT)
-    assert calls == ['["--locked"]']
+    calls = [m.start() for m in re.finditer(r'"composer",\s*"audit",', ENTRYPOINT)]
+    assert len(calls) == 1
+    # The single audit invocation reads composer.lock, never vendor/.
+    assert '"--locked",' in ENTRYPOINT[calls[0]:calls[0] + 800]
     assert "installed.json" not in ENTRYPOINT
