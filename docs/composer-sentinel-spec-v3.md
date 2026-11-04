@@ -88,6 +88,12 @@ truecms/composer-sentinel/
 - Docker build pipeline uses Buildx/QEMU to produce a single multi-architecture manifest (`linux/amd64`, `linux/arm64`) while guarding cache scopes per architecture so tag parity stays intact.
 - Tests execute on both `ubuntu-latest` (amd64) and `ubuntu-24.04-arm64`, publishing per-architecture duration metrics to the workflow summary for performance tracking.
 
+### Implementation updates (2026-11-04)
+- `mode.max_bump` is enforced on the resulting `composer.lock`, not only on the `composer require` target: every changed package, including shared dependencies moved by `--with-all-dependencies`, must stay within the limit (`src/lock_policy.py`). Added or removed packages need `minor` or `major`; branch versions and moved source references need `major`. A violating result is restored byte for byte and retried once without `--with-all-dependencies`, alongside the existing `filters.exclude_packages` guard.
+- `mode.include_dev: false` (the default, as in the policy example above) runs `composer audit --no-dev`, excludes `require-dev` roots from parent targets and skips development-only findings. This replaces the earlier behaviour of auditing and targeting `require-dev` packages regardless of the setting.
+- The post-change audit is a verification step rather than `|| true`: exit codes 0–3 with valid JSON are accepted, while other exit codes, timeouts, empty or malformed JSON, an unexpected structure, or a vulnerable exit code without advisories mark the run's verification as failed. A failed verification commits and pushes nothing, keeps every known advisory unresolved and is reported as `verification.status: failed` in the JSON output and job summary; the workflow keeps its warning/zero-exit convention.
+- Sentinel records the verification on the durable PR body as a marker bound to the audited head SHA (`src/verification.py`). Automerge, a separate workflow run, merges only a head with a `passed` record, evaluates `required-checks` live on that head (the request no longer carries a precomputed `checks_ok`), and stops when the `pr.base` retarget fails or does not take effect or when the head or base moves during evaluation.
+
 ## runner architecture support
 
 - **Default matrix**: Sentinel workflows now recommend a `matrix.arch` strategy of `[amd64, arm64]`, mapping to `runs-on: ubuntu-latest` for amd64 and `runs-on: ubuntu-24.04-arm64` for arm64. Consumers can temporarily drop the arm64 entry by setting `matrix.arch: [amd64]` during phased rollouts.

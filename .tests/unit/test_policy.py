@@ -203,3 +203,12 @@ def test_min_severity_prefers_nested_advisories_list():
     }
     kept, _ = policy.filter_advisories(advisories, {"mode": {"min_severity": "high"}})
     assert list(kept) == ["vendor/a"]
+
+
+def test_max_bump_and_include_dev_defaults():
+    assert policy.max_bump({}) == "patch"
+    assert policy.max_bump({"mode": {"max_bump": " Minor "}}) == "minor"
+    assert policy.max_bump({"mode": {"max_bump": "huge"}}) == "patch"
+    assert policy.include_dev({}) is False
+    assert policy.include_dev({"mode": {"include_dev": True}}) is True
+    assert policy.include_dev({"mode": {"include_dev": "true"}}) is False

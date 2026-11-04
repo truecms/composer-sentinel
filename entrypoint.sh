@@ -180,9 +180,11 @@ from security import (  # type: ignore
     mask_secret as _mask_secret,
 )
 from render_pr import GitHubClient, GitHubError  # type: ignore
-from composer_audit import parse_abandoned, parse_audit
+from composer_audit import evaluate_audit
+import lock_policy  # type: ignore
 import policy as sentinel_policy  # type: ignore
 from remediation import select_target_version as remediation_select_target_version  # type: ignore
+import verification as sentinel_verification  # type: ignore
 from yaml_util import minimal_yaml_load  # type: ignore
 
 
@@ -505,6 +507,10 @@ class Outcome:
     unresolved: List[Dict] = field(default_factory=list)
     parent_mappings: List[Dict[str, Any]] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    # Audit verification of this run (see src/verification.py).
+    verification: Dict[str, Any] = field(
+        default_factory=lambda: {"status": "skipped", "errors": [], "head_sha": None, "recorded": False}
+    )
 
 
 SENTINEL_COMMIT_SUBJECT = "chore: apply composer security updates"
@@ -752,6 +758,29 @@ def ensure_pr(
         labels=labels,
         draft=draft,
     )
+
+
+def record_verification(
+    client: GitHubClient,
+    repo: str,
+    pr_number: int,
+    status: str,
+    head_sha: str,
+    run_id: str,
+) -> bool:
+    """Write the verification marker for ``head_sha`` into the durable PR body."""
+    marker = sentinel_verification.render_marker(status, head_sha, run_id)
+    try:
+        pull = client.request("GET", f"/repos/{repo}/pulls/{pr_number}").data or {}
+        body = pull.get("body") or ""
+        updated = sentinel_verification.upsert_marker(body, marker)
+        if updated != body:
+            client.request("PATCH", f"/repos/{repo}/pulls/{pr_number}", data={"body": updated})
+    except GitHubError as exc:  # type: ignore[name-defined]
+        warning(f"Failed to record audit verification on durable PR #{pr_number} (status {exc.status})")
+        return False
+    notice(f"Recorded audit verification '{status}' for {head_sha[:12]} on durable PR #{pr_number}")
+    return True
 
 
 def maybe_create_configuration_upgrade_pr(
@@ -1093,13 +1122,11 @@ def perform_run() -> Outcome:
     if branch_prefix:
         notice(f"Using durable branch prefix '{branch_prefix}'")
 
-    policy_mode = policy_data.get("mode") if isinstance(policy_data, dict) else None
-    policy_max_bump = "patch"
-    if isinstance(policy_mode, dict):
-        candidate = str(policy_mode.get("max_bump", "patch")).lower()
-        if candidate in {"patch", "minor", "major"}:
-            policy_max_bump = candidate
+    policy_max_bump = sentinel_policy.max_bump(policy_data)
     notice(f"Policy max bump set to '{policy_max_bump}'")
+    policy_include_dev = sentinel_policy.include_dev(policy_data)
+    if not policy_include_dev:
+        notice("mode.include_dev is false; require-dev packages are not audited or remediated")
 
     merge_policy_block = policy_data.get("merge_policy") if isinstance(policy_data, dict) else None
     allow_auto_merge_policy = False
@@ -1589,58 +1616,56 @@ def perform_run() -> Outcome:
         composer_version = run(["composer", "--version", "--no-plugins"], cwd=workspace, capture_output=True).stdout.strip()
         notice(composer_version)
 
-    def collect_audit_results() -> Dict[str, Dict[str, str]]:
-        advisories: Dict[str, Dict[str, str]] = {}
-        if not composer_path or not composer_json.exists():
-            return advisories
+    # Audit failures (as opposed to clean audits) recorded during this run.
+    verification_errors: List[str] = []
 
-        def run_audit(extra_args: List[str]) -> Tuple[Dict[str, Dict[str, str]], subprocess.CompletedProcess]:
-            proc = run(
-                [
-                    "composer",
-                    "audit",
-                    "--format=json",
-                    "--no-interaction",
-                    "--no-plugins",
-                    # Override the project's audit.abandoned setting so the JSON
-                    # always carries the abandoned block Sentinel needs to inspect.
-                    *(["--abandoned=report"] if policy_abandoned_mode != "ignore" else []),
-                    *extra_args,
-                ],
-                cwd=workspace,
-                capture_output=True,
-            )
-            output = proc.stdout.strip()
-            parsed: Dict[str, Dict[str, str]] = {}
-            # Composer audit exit code is a bitmask: 1 = vulnerable, 2 = abandoned.
-            if proc.returncode not in (0, 1, 2, 3):
-                warning(
-                    f"composer audit{' ' + ' '.join(extra_args) if extra_args else ''} exited with {proc.returncode}: {proc.stderr.strip()}"
-                )
-            if output:
-                try:
-                    parsed = parse_audit(output)
-                    if policy_abandoned_mode != "ignore":
-                        abandoned_packages.update(parse_abandoned(output))
-                except json.JSONDecodeError as exc:
-                    warning(
-                        "Failed to parse composer audit output"
-                        + (f" ({' '.join(extra_args)})" if extra_args else "")
-                        + f": {exc}"
-                    )
-            return parsed, proc
+    def collect_audit_results(phase: str) -> Optional[Dict[str, Dict[str, Any]]]:
+        """Return advisories from ``composer audit``, or None when it failed.
 
+        None (unlike an empty mapping) means the lockfile could not be
+        verified: the error is recorded and nothing may be treated as fixed.
+        """
+        if not composer_json.exists():
+            return {}
+        locked = lock_policy.load_locked_packages(composer_lock) if composer_lock.exists() else None
+        if locked is not None and not any(policy_include_dev or not e.dev for e in locked.values()):
+            # Composer prints no JSON for an empty lock; there is nothing to audit.
+            if phase == "Initial":
+                warning("composer.lock lists no packages to audit; ensure composer.lock is complete and committed")
+            return {}
+        if not composer_path:
+            message = f"{phase} audit failed: Composer executable not available"
+            warning(message)
+            verification_errors.append(message)
+            return None
         # Audit composer.lock directly. Remediation runs with --no-install, so
         # vendor/ (if present at all) never reflects the updated lockfile; one
         # --locked call per phase is both cheaper and authoritative.
-        results, proc = run_audit(["--locked"])
-        advisories.update(results)
-        if not results and "No packages" in (proc.stderr or ""):
-            warning(
-                "composer audit --locked reported no packages; ensure composer.lock is present and committed"
-            )
-
-        return advisories
+        proc = run(
+            [
+                "composer",
+                "audit",
+                "--format=json",
+                "--no-interaction",
+                "--no-plugins",
+                # Override the project's audit.abandoned setting so the JSON
+                # always carries the abandoned block Sentinel needs to inspect.
+                *(["--abandoned=report"] if policy_abandoned_mode != "ignore" else []),
+                "--locked",
+                *([] if policy_include_dev else ["--no-dev"]),
+            ],
+            cwd=workspace,
+            capture_output=True,
+        )
+        result = evaluate_audit(proc.returncode, proc.stdout or "", proc.stderr or "")
+        if not result.ok:
+            message = f"{phase} audit failed: {result.error}"
+            warning(message)
+            verification_errors.append(message)
+            return None
+        if policy_abandoned_mode != "ignore":
+            abandoned_packages.update(result.abandoned)
+        return dict(result.advisories)
 
     def fetch_available_versions(package: str) -> List[str]:
         proc = run(
@@ -1702,60 +1727,82 @@ def perform_run() -> Outcome:
                 }
             )
 
-    def excluded_lock_changes(before: Dict[str, str]) -> List[str]:
-        after = load_lock_versions(composer_lock)
-        return [
-            f"{name} {before.get(name) or '(absent)'} -> {after.get(name) or '(removed)'}"
-            for name in sorted(set(before) | set(after))
-            if sentinel_policy.matches_any(name, policy_exclude_packages)
-            and before.get(name) != after.get(name)
-        ]
-
-    def run_composer_guarded(cmd: List[str], retry_cmd: List[str]) -> subprocess.CompletedProcess:
-        """Run a Composer update/require without changing excluded packages.
-
-        ``--with-all-dependencies`` may move packages matched by
-        filters.exclude_packages. When it does, composer.json/composer.lock are
-        restored and the command is retried without the flag; if excluded
-        packages still change, the files are restored and a failure returned.
-        """
-        if not policy_exclude_packages:
-            return run(cmd, cwd=workspace, capture_output=True)
-        snapshot = {
-            path: path.read_bytes() for path in (composer_json, composer_lock) if path.exists()
+    def snapshot_composer_files() -> Dict[Path, Optional[bytes]]:
+        return {
+            path: (path.read_bytes() if path.exists() else None)
+            for path in (composer_json, composer_lock)
         }
 
-        def restore() -> None:
-            for path, content in snapshot.items():
+    def restore_composer_files(snapshot: Dict[Path, Optional[bytes]]) -> None:
+        for path, content in snapshot.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            elif not path.exists() or path.read_bytes() != content:
                 path.write_bytes(content)
 
-        before = load_lock_versions(composer_lock)
+    def lock_problems(
+        before: Optional[Dict[str, Any]],
+    ) -> Tuple[List[str], List[str]]:
+        return lock_policy.lock_violations(
+            before,
+            lock_policy.load_locked_packages(composer_lock),
+            max_bump=policy_max_bump,
+            exclude_patterns=policy_exclude_packages,
+        )
+
+    def describe_problems(excluded: List[str], violations: List[str]) -> str:
+        parts = []
+        if excluded:
+            parts.append(f"packages matched by filters.exclude_packages ({'; '.join(excluded)})")
+        if violations:
+            parts.append(f"packages beyond mode.max_bump '{policy_max_bump}' ({'; '.join(violations)})")
+        return " and ".join(parts)
+
+    def run_composer_guarded(cmd: List[str], retry_cmd: List[str]) -> subprocess.CompletedProcess:
+        """Run a Composer update/require whose lockfile result must satisfy policy.
+
+        Every package that changes in composer.lock - including shared
+        dependencies moved by ``--with-all-dependencies`` - is checked against
+        filters.exclude_packages and mode.max_bump (see ``lock_policy``). On a
+        violation composer.json/composer.lock are restored byte for byte and
+        the command is retried without the flag; if the retry still violates
+        policy (or fails), the files are restored again and a failure returned.
+        """
+        snapshot = snapshot_composer_files()
+        before = lock_policy.load_locked_packages(composer_lock)
         proc = run(cmd, cwd=workspace, capture_output=True)
         if proc.returncode != 0:
+            restore_composer_files(snapshot)
             return proc
-        changed = excluded_lock_changes(before)
-        if not changed:
+        excluded, violations = lock_problems(before)
+        if not excluded and not violations:
             return proc
+        problems = describe_problems(excluded, violations)
         warning(
-            f"composer {cmd[1]} changed excluded packages ({'; '.join(changed)}); "
+            f"composer {cmd[1]} changed {problems}; "
             "reverting and retrying without updating all dependencies"
         )
-        restore()
+        restore_composer_files(snapshot)
         proc = run(retry_cmd, cwd=workspace, capture_output=True)
-        retry_changed = excluded_lock_changes(before) if proc.returncode == 0 else []
-        if proc.returncode == 0 and not retry_changed:
-            message = (
-                f"Kept filters.exclude_packages unchanged by retrying composer {cmd[1]} "
-                f"without all dependencies (would have changed: {'; '.join(changed)})"
-            )
-            excluded_guard_warnings.append(message)
-            notice(message)
-            return proc
-        restore()
-        message = (
-            f"composer {cmd[1]} reverted: it would change packages matched by "
-            f"filters.exclude_packages ({'; '.join(retry_changed or changed)})"
-        )
+        if proc.returncode == 0:
+            retry_excluded, retry_violations = lock_problems(before)
+            if not retry_excluded and not retry_violations:
+                if excluded and not violations:
+                    message = (
+                        f"Kept filters.exclude_packages unchanged by retrying composer {cmd[1]} "
+                        f"without all dependencies (would have changed: {'; '.join(excluded)})"
+                    )
+                else:
+                    message = (
+                        f"Kept composer.lock within policy by retrying composer {cmd[1]} "
+                        f"without all dependencies (would have changed {problems})"
+                    )
+                excluded_guard_warnings.append(message)
+                notice(message)
+                return proc
+            problems = describe_problems(retry_excluded, retry_violations)
+        restore_composer_files(snapshot)
+        message = f"composer {cmd[1]} reverted: it would change {problems}"
         excluded_guard_warnings.append(message)
         warning(message)
         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr=message)
@@ -1789,6 +1836,8 @@ def perform_run() -> Outcome:
         notice(
             f"Running composer require {package}:{target_version} (previous constraint '{existing_constraint}')"
         )
+        # Keep a require-dev root in require-dev instead of moving it to require.
+        dev_root = package.lower() in load_root_requires(composer_json)[1]
         require_cmd = [
             "composer",
             "require",
@@ -1799,7 +1848,7 @@ def perform_run() -> Outcome:
             "--no-progress",
             "--no-scripts",
             "--no-plugins",
-        ]
+        ] + (["--dev"] if dev_root else [])
         require_proc = run_composer_guarded(
             require_cmd, [arg for arg in require_cmd if arg != "--update-with-all-dependencies"]
         )
@@ -1819,8 +1868,25 @@ def perform_run() -> Outcome:
         )
         return target_version
 
-    audit_initial = collect_audit_results()
+    # Composer files as checked out, restored if the run cannot be verified.
+    pre_remediation_snapshot = snapshot_composer_files()
+    initial_audit = collect_audit_results("Initial")
+    audit_initial: Dict[str, Dict[str, Any]] = initial_audit or {}
     vulnerabilities, policy_skipped = sentinel_policy.filter_advisories(audit_initial, policy_data)
+    if not policy_include_dev:
+        # composer audit --no-dev already omits these; never remediate one anyway.
+        dev_only = set(lock_policy.dev_only_packages(composer_lock))
+        for package in sorted(p for p in vulnerabilities if p.lower() in dev_only):
+            advisory = vulnerabilities.pop(package)
+            policy_skipped.append(
+                {
+                    "package": package,
+                    "advisory_id": advisory.get("advisory_id", ""),
+                    "severity": advisory.get("severity", "unknown"),
+                    "reason": "dev-dependency",
+                    "justification": "Development-only package; mode.include_dev is false",
+                }
+            )
     for entry in policy_skipped:
         notice(
             f"Policy skipped advisory {entry['advisory_id']} for {entry['package']} ({entry['reason']})"
@@ -1834,6 +1900,8 @@ def perform_run() -> Outcome:
                     f"Detected advisory {item.get('advisory_id')} for {package} (severity {item.get('severity', 'unknown')})"
                 )
         primary_package_hint = sorted(vulnerabilities.keys())[0]
+    elif initial_audit is None:
+        notice("Skipping remediation because the initial composer audit failed")
     else:
         notice("No composer advisories detected; nothing to remediate")
 
@@ -1855,7 +1923,8 @@ def perform_run() -> Outcome:
         # T007/T008: compute explicit update targets based on parent mapping
         # Load root sets and reverse dependency graph
         roots_req, roots_dev = load_root_requires(composer_json)
-        root_union: Set[str] = set(roots_req) | set(roots_dev)
+        # require-dev roots are only update targets when mode.include_dev is true.
+        root_union: Set[str] = set(roots_req) | (set(roots_dev) if policy_include_dev else set())
         revdep = build_revdep_graph(composer_lock)
 
         parent_mode_raw = (os.environ.get("SENTINEL_PARENT_REMEDIATION") or "auto").strip().lower()
@@ -1963,7 +2032,7 @@ def perform_run() -> Outcome:
                         + update_proc.stdout.strip().splitlines()[0][:240]
                     )
                 notice("composer update completed successfully")
-    elif not vulnerabilities:
+    elif not vulnerabilities and initial_audit is not None:
         notice("Skipping composer update because no advisories were detected")
 
     versions_after = load_lock_versions(composer_lock)
@@ -1979,17 +2048,21 @@ def perform_run() -> Outcome:
                 + ", ".join(sorted(unchanged))
             )
 
-    def collect_remaining() -> Dict[str, Dict[str, str]]:
+    def collect_remaining() -> Optional[Dict[str, Dict[str, Any]]]:
         # Advisories skipped by policy filters are reported as exclusions, not as unresolved.
+        results = collect_audit_results("Post-remediation")
+        if results is None:
+            return None
         return {
             package: entry
-            for package, entry in collect_audit_results().items()
+            for package, entry in results.items()
             if package not in policy_skipped_packages
         }
 
-    remaining = collect_remaining()
+    final_audit = collect_remaining() if initial_audit is not None else None
+    remaining: Dict[str, Dict[str, Any]] = final_audit or {}
 
-    if vulnerabilities:
+    if vulnerabilities and final_audit is not None:
         unresolved_packages = {
             package: vulnerabilities[package]
             for package in vulnerabilities
@@ -2022,14 +2095,37 @@ def perform_run() -> Outcome:
                         f"Adjusted requirement for {package}; new target version {updated}"
                     )
             versions_after = load_lock_versions(composer_lock)
-            remaining = collect_remaining()
+            final_audit = collect_remaining()
+            remaining = final_audit or {}
 
-    if remaining:
+    verification_ok = initial_audit is not None and final_audit is not None
+    if not composer_json.exists():
+        verification_status = sentinel_verification.STATUS_SKIPPED
+    elif verification_ok:
+        verification_status = sentinel_verification.STATUS_PASSED
+    else:
+        verification_status = sentinel_verification.STATUS_FAILED
+        # Unverified changes are discarded: nothing is committed, pushed or
+        # reported as resolved, and every advisory known from the initial
+        # audit stays open.
+        restore_composer_files(pre_remediation_snapshot)
+        versions_after = load_lock_versions(composer_lock)
+        remaining = {
+            package: entry
+            for package, entry in initial_vulnerabilities.items()
+            if package not in policy_skipped_packages
+        }
+        warning(
+            "Composer audit verification failed; remediation changes were discarded and "
+            "known advisories remain unresolved"
+        )
+
+    if verification_ok and remaining:
         warning(
             "Composer audit still reports advisories for: "
             + ", ".join(sorted(remaining.keys()))
         )
-    else:
+    elif verification_ok:
         notice("Composer audit reports no remaining advisories after remediation")
 
     def remaining_ids(package: str) -> Set[str]:
@@ -2192,15 +2288,20 @@ def perform_run() -> Outcome:
     # A rebase onto a moved base (or a rebuild from base after a failed
     # rebase) changes the tip without file changes; push it so the open PR
     # neither falls behind the base nor keeps a conflicting tip.
+    # An unverified tip is never pushed.
+    local_head = ""
+    if (workspace / ".git").exists():
+        local_head = run(["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True).stdout.strip()
     if (
         not pushed
+        and verification_ok
         and pr_status != "push-failed"
         and sync_status in {"clean", "rebuilt"}
         and (existing_pr_data or not pr_lookup_ok)
         and remote_branch_sha
         and preferred_push_token
     ):
-        head_sha = run(["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True).stdout.strip()
+        head_sha = local_head
         if head_sha and head_sha != remote_branch_sha:
             action = "rebuilt from" if sync_status == "rebuilt" else "rebased onto"
             notice(f"Durable branch '{branch_name}' was {action} {durable_base_branch}; pushing it")
@@ -2216,7 +2317,12 @@ def perform_run() -> Outcome:
     # Retire legacy branches once the stable branch carries the remediation,
     # or when there is nothing left to remediate.
     retire: List[str] = list(branches_to_delete)
-    if pushed or (not resolved and not remaining and sync_status not in {"conflict", "detached"}):
+    if pushed or (
+        verification_ok
+        and not resolved
+        and not remaining
+        and sync_status not in {"conflict", "detached"}
+    ):
         retire.extend(renamed_legacy_branches)
     if retire and (workspace / ".git").exists() and pr_status != "push-failed":
         if preferred_push_token:
@@ -2227,6 +2333,53 @@ def perform_run() -> Outcome:
             warning(
                 "Authentication token missing; unable to retire legacy durable branch(es)"
             )
+
+    if verification_status == sentinel_verification.STATUS_FAILED:
+        warnings_list.extend(verification_errors)
+        if pr_status == "unchanged":
+            pr_status = "verification-failed"
+
+    # Record the result on the durable PR so the separate automerge run only
+    # merges a head SHA that this audit actually verified.
+    verification_info: Dict[str, Any] = {
+        "status": verification_status,
+        "errors": list(verification_errors),
+        "head_sha": None,
+        "recorded": False,
+    }
+    remote_tip = local_head if pushed else remote_branch_sha
+    if pr_number and preferred_push_token and remote_tip:
+        record = verification_status != sentinel_verification.STATUS_PASSED or remote_tip == local_head
+        if record:
+            verification_info["head_sha"] = remote_tip
+            verification_info["recorded"] = record_verification(
+                GitHubClient(
+                    token=preferred_push_token,
+                    api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+                ),
+                repo,
+                int(pr_number),
+                verification_status,
+                remote_tip,
+                os.environ.get("GITHUB_RUN_ID", "0"),
+            )
+        else:
+            notice(
+                f"Durable branch tip {remote_tip[:12]} differs from the audited commit; "
+                "leaving the verification record unchanged"
+            )
+    if verification_status == sentinel_verification.STATUS_FAILED:
+        message = "Composer audit verification failed: no remediation was committed"
+        if verification_info["recorded"]:
+            message += f"; automerge of durable PR #{pr_number} stays blocked until a later run verifies it."
+        elif pr_number:
+            message += (
+                f"; the result could not be recorded on durable PR #{pr_number}, so a head SHA "
+                "verified by an earlier run remains eligible for automerge."
+            )
+        else:
+            message += "."
+        warnings_list.append(message)
 
     return Outcome(
         resolved=resolved,
@@ -2252,6 +2405,7 @@ def perform_run() -> Outcome:
         allow_auto_merge=allow_auto_merge_policy,
         force_auto_merge=force_auto_merge_policy,
         extras=build_extras(),
+        verification=verification_info,
     )
 
 
@@ -2466,6 +2620,8 @@ payload = {
     "parent_mappings": outcome.parent_mappings,
     # Propagate any actionable warnings captured during remediation
     "warnings": outcome.warnings,
+    # Audit verification: passed | failed | skipped, with the recorded head SHA.
+    "verification": outcome.verification,
     # Feature toggle: parent remediation mode ('auto' by default, 'off' to disable)
     "parent_remediation_mode": parent_mode,
     "durable_pr": {
@@ -2727,8 +2883,9 @@ payload: Dict[str, Any] = {
     "production_branch": production_branch,
     "pr_base": pr_base,
     "merge_method": merge_method.lower(),
+    # Required checks are evaluated live on the PR head by the automerge run;
+    # the request carries no precomputed check result.
     "required_checks": required_checks,
-    "checks_ok": not required_checks,
     "allow_merge": allow_auto_merge,
     "force_merge": force_auto_merge,
     "git_actor": {

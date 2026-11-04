@@ -100,6 +100,7 @@ from automerge_guard import (  # type: ignore
     validate_changed_files,
     validate_pull_identity,
 )
+from verification import merge_refusal as verification_refusal  # type: ignore
 
 SUCCESS_CHECK_CONCLUSIONS = {"success", "neutral", "skipped"}
 SUCCESS_STATUS_STATES = {"success"}
@@ -702,7 +703,9 @@ run_id = str(payload.get("run_id", "0"))
 pr_number = int(payload.get("pr_number", 0)) if payload.get("pr_number") else 0
 merge_method = str(payload.get("merge_method", "merge") or "merge").lower()
 required_checks = normalise_string_list(payload.get("required_checks", []))
-checks_ok_flag = bool(payload.get("checks_ok", not required_checks))
+# Only an explicit `checks_ok: false` (hand-written or simulation requests)
+# short-circuits; otherwise required checks are read live from the PR head.
+checks_ok_flag = payload.get("checks_ok") is not False
 allow_merge = bool(payload.get("allow_merge", False))
 force_merge = bool(payload.get("force_merge", False))
 branch_name = payload.get("branch_name")
@@ -943,20 +946,39 @@ def enforce_composer_only_files() -> None:
 
 enforce_composer_only_files()
 
-if pr_base and base_ref and pr_base != base_ref:
+def base_problem(pull: Dict[str, Any]) -> Optional[str]:
+    current = (pull.get("base") or {}).get("ref")
+    if pr_base and current != pr_base:
+        return f"Pull request base is '{current}', expected '{pr_base}'"
+    return None
+
+
+def head_changed(pull: Dict[str, Any]) -> bool:
+    return (pull.get("head") or {}).get("sha") != head_sha
+
+
+if pr_base and base_ref != pr_base:
     group("Re-target Pull Request")
     log("notice", f"Updating PR base from {base_ref} to {pr_base}")
     try:
         api.update_pull_base(int(pr_number), pr_base)
-        log("notice", "Retargeted pull request base branch")
+        log("notice", "Requested pull request base change")
     except GitHubError as exc:
         log("warning", f"Failed to retarget base branch: {exc}")
+        endgroup()
+        finalize(
+            {"result": "blocked", "reason": f"Failed to retarget pull request to '{pr_base}'.", "number": pr_number}
+        )
     endgroup()
     pr_data = api.get_pull(int(pr_number))
     base = pr_data.get("base") or {}
     base_ref = base.get("ref")
     capture_pr_metadata(pr_data)
-    if (pr_data.get("head") or {}).get("sha") != head_sha:
+    retarget_problem = base_problem(pr_data)
+    if retarget_problem:
+        log("warning", f"Refusing to merge PR #{pr_number}: {retarget_problem}")
+        finalize({"result": "blocked", "reason": retarget_problem, "number": pr_number})
+    if head_changed(pr_data):
         finalize(
             {"result": "skipped", "reason": "Pull request head changed during retarget.", "number": pr_number}
         )
@@ -967,6 +989,15 @@ pr_data = wait_for_mergeable(api, int(pr_number))
 mergeable_state = pr_data.get("mergeable_state")
 mergeable_flag = pr_data.get("mergeable")
 capture_pr_metadata(pr_data)
+
+# Everything below is evaluated against the head and base checked above; a
+# PR that moved meanwhile is left for the next run to evaluate from scratch.
+if head_changed(pr_data):
+    finalize({"result": "skipped", "reason": "Pull request head changed during evaluation.", "number": pr_number})
+moved_base = base_problem(pr_data)
+if moved_base:
+    log("warning", f"Refusing to merge PR #{pr_number}: {moved_base}")
+    finalize({"result": "blocked", "reason": moved_base, "number": pr_number})
 
 if mergeable_flag is False:
     reason = f"Pull request mergeable_state='{mergeable_state}'" if mergeable_state else "Pull request not mergeable"
@@ -998,6 +1029,13 @@ if not isinstance(head_sha, str) or not head_sha:
     finalize(
         {"result": "skipped", "reason": "Missing head commit SHA.", "number": pr_number}
     )
+
+# The Sentinel run records its audit verification for the exact head SHA it
+# checked (src/verification.py); a failed, missing or stale record blocks.
+unverified = verification_refusal(pr_data.get("body"), head_sha)
+if unverified:
+    log("warning", f"Refusing to merge PR #{pr_number}: {unverified}")
+    finalize({"result": "blocked", "reason": unverified, "number": pr_number})
 
 if required_checks:
     group("Required Check Evaluation")

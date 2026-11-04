@@ -114,6 +114,7 @@ composer_audit = payload.get("composer_audit", {})
 renovate_mode = payload.get("renovate_guard_mode", "off")
 renovate_signals = payload.get("renovate_signals", {})
 pre_warnings = payload.get("warnings", []) if isinstance(payload.get("warnings"), list) else []
+verification_payload = payload.get("verification") if isinstance(payload.get("verification"), dict) else None
 parent_mappings = payload.get("parent_mappings", []) if isinstance(payload.get("parent_mappings"), list) else []
 
 warnings: list[str] = []
@@ -255,6 +256,8 @@ def write_step_summary(response: Dict[str, Any]) -> None:
     unknown_rollup = response.get("unknown_severity") or {}
     unknown_items = unknown_rollup.get("items") or []
     warnings = response.get("warnings") or []
+    verification_block = response.get("verification") if isinstance(response.get("verification"), dict) else {}
+    verification_status = str(verification_block.get("status") or "")
 
     pr_status_raw = str(pr_info.get("status") or "unknown")
     pr_status_display = pr_status_raw.replace("-", " ").strip() or "unknown"
@@ -290,6 +293,13 @@ def write_step_summary(response: Dict[str, Any]) -> None:
         ("Updates detected", updates_value),
         ("Durable PR", pr_value),
     ]
+    if verification_status == "failed":
+        errors = [str(e) for e in verification_block.get("errors") or [] if str(e).strip()]
+        overview_rows.append(
+            ("Audit verification", "Failed" + (f" — {'; '.join(errors)}" if errors else ""))
+        )
+    elif verification_status == "passed":
+        overview_rows.append(("Audit verification", "Passed"))
 
     if skipped_entries:
         count = len(skipped_entries)
@@ -384,7 +394,17 @@ def write_step_summary(response: Dict[str, Any]) -> None:
     summary_lines.append(build_overview_table(overview_rows))
     summary_lines.append("\n")
 
-    if pr_status_raw == "skipped-existing-pr":
+    if verification_status == "failed":
+        blocked_note = (
+            " Automerge stays blocked until a later run verifies the durable pull request."
+            if verification_block.get("recorded")
+            else ""
+        )
+        summary_lines.append(
+            "Composer Sentinel could not verify the dependency audit in this run. No remediation was "
+            "committed and known advisories are listed as unresolved." + blocked_note + "\n\n"
+        )
+    elif pr_status_raw == "skipped-existing-pr":
         summary_lines.append(
             "Composer Sentinel detected an existing durable pull request and did not apply new changes in this run.\n\n"
         )
@@ -1279,6 +1299,9 @@ else:
 if skipped_entries:
     annotations.append("Policy exclusions documented in summary and PR body")
 
+if verification_payload and verification_payload.get("status") == "failed":
+    annotations.append("Audit verification failed; remediation not committed")
+
 if unresolved_entries:
     count = len(unresolved_entries)
     warnings.append(
@@ -1373,8 +1396,10 @@ if isinstance(durable_pr_payload, dict):
 if skip_existing_pr:
     resolved_entries = []
     skipped_entries = []
-    unresolved_entries = []
-    unknown_entries = []
+    # Findings that could not be verified as fixed are never dropped.
+    if not (verification_payload and verification_payload.get("status") == "failed"):
+        unresolved_entries = []
+        unknown_entries = []
     dependency_updates = []
     annotations.append("Existing durable PR detected; skipping remediation run")
     warnings.append(
@@ -1586,6 +1611,9 @@ response = {
     "pr_tables": pr_tables,
     "dependency_updates": dependency_updates,
 }
+
+if verification_payload is not None:
+    response["verification"] = verification_payload
 
 if parent_mappings:
     response["parent_mappings"] = parent_mappings
