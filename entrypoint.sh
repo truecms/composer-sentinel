@@ -768,16 +768,24 @@ def record_verification(
     head_sha: str,
     run_id: str,
 ) -> bool:
-    """Write the verification marker for ``head_sha`` into the durable PR body."""
+    """Write the verification marker for ``head_sha`` into the durable PR body.
+
+    Returns True only when a fresh read of the PR shows exactly this marker:
+    an API error, or a write GitHub accepted without applying, is a failure.
+    """
     marker = sentinel_verification.render_marker(status, head_sha, run_id)
+    path = f"/repos/{repo}/pulls/{pr_number}"
     try:
-        pull = client.request("GET", f"/repos/{repo}/pulls/{pr_number}").data or {}
-        body = pull.get("body") or ""
+        body = (client.request("GET", path).data or {}).get("body") or ""
         updated = sentinel_verification.upsert_marker(body, marker)
         if updated != body:
-            client.request("PATCH", f"/repos/{repo}/pulls/{pr_number}", data={"body": updated})
+            client.request("PATCH", path, data={"body": updated})
+            body = (client.request("GET", path).data or {}).get("body") or ""
     except GitHubError as exc:  # type: ignore[name-defined]
         warning(f"Failed to record audit verification on durable PR #{pr_number} (status {exc.status})")
+        return False
+    if not sentinel_verification.has_marker(body, marker):
+        warning(f"Audit verification '{status}' was not applied to durable PR #{pr_number}")
         return False
     notice(f"Recorded audit verification '{status}' for {head_sha[:12]} on durable PR #{pr_number}")
     return True
@@ -1601,6 +1609,67 @@ def perform_run() -> Outcome:
                 f"Durable PR #{existing_pr_data.get('number')} is open but branch '{branch_name}' was not found on the remote"
             )
 
+    # Withdraw the previous verification before auditing: the open durable PR
+    # carries a confirmed pending record from here on, so a run that fails
+    # later (or cannot publish its result) never leaves an earlier "passed"
+    # record eligible for automerge. When that cannot be confirmed - or when
+    # GitHub could not say whether a durable PR is open - stop before any
+    # audit, Composer update or push.
+    pending_recorded = False
+    if api_token and client and (existing_pr_data or not pr_lookup_ok):
+        if existing_pr_data and existing_pr_data.get("number"):
+            pending_head = remote_branch_sha or str((existing_pr_data.get("head") or {}).get("sha") or "")
+            pending_recorded = record_verification(
+                client,
+                repo,
+                int(existing_pr_data["number"]),
+                sentinel_verification.STATUS_PENDING,
+                pending_head,
+                os.environ.get("GITHUB_RUN_ID", "0"),
+            )
+            problem = (
+                f"Could not withdraw the previous audit verification on durable PR "
+                f"#{existing_pr_data['number']}; stopped before auditing so an earlier result "
+                "cannot be reused. Re-run once the pull request body can be updated."
+            )
+        else:
+            problem = (
+                "Could not determine whether a durable PR is open, so its previous audit "
+                "verification cannot be withdrawn; stopped before auditing."
+            )
+        if not pending_recorded:
+            warning(problem)
+            return Outcome(
+                resolved=[],
+                skipped=[],
+                unknown=[],
+                branch=branch_name,
+                pr_base=durable_base_branch,
+                pr_title=(existing_pr_data or {}).get("title") or None,
+                pr_number=(existing_pr_data or {}).get("number"),
+                pr_url=(existing_pr_data or {}).get("html_url"),
+                pr_status="verification-blocked",
+                sync_status=sync_status,
+                composer_version=None,
+                runtime=runtime_info,
+                production_branch=production_branch,
+                production_workflow_sync=workflow_sync_policy,
+                git_actor=git_actor_username,
+                git_actor_token_secret=git_actor_token_secret,
+                git_actor_token_present=bool(git_actor_token_value),
+                allow_auto_merge=allow_auto_merge_policy,
+                force_auto_merge=force_auto_merge_policy,
+                extras=build_extras(),
+                warnings=[problem],
+                verification={
+                    "status": sentinel_verification.STATUS_FAILED,
+                    "errors": [problem],
+                    "head_sha": None,
+                    "recorded": False,
+                    "merge_blocked": False,
+                },
+            )
+
     if composer_json.exists():
         notice(f"composer.json located at {composer_json}")
     else:
@@ -2340,12 +2409,14 @@ def perform_run() -> Outcome:
             pr_status = "verification-failed"
 
     # Record the result on the durable PR so the separate automerge run only
-    # merges a head SHA that this audit actually verified.
+    # merges a head SHA that this audit actually verified. Until this record
+    # is confirmed the pending record written before the audit stays in place.
     verification_info: Dict[str, Any] = {
         "status": verification_status,
         "errors": list(verification_errors),
         "head_sha": None,
         "recorded": False,
+        "merge_blocked": False,
     }
     remote_tip = local_head if pushed else remote_branch_sha
     if pr_number and preferred_push_token and remote_tip:
@@ -2366,20 +2437,31 @@ def perform_run() -> Outcome:
         else:
             notice(
                 f"Durable branch tip {remote_tip[:12]} differs from the audited commit; "
-                "leaving the verification record unchanged"
+                "leaving the pending verification record in place"
             )
+    # With a token, an open durable PR now carries this run's confirmed
+    # record, the pending record written before the audit, or (when created
+    # by this run) no record at all; only a confirmed "passed" unblocks it.
+    verification_info["merge_blocked"] = bool(pr_number and preferred_push_token) and not (
+        verification_status == sentinel_verification.STATUS_PASSED and verification_info["recorded"]
+    )
     if verification_status == sentinel_verification.STATUS_FAILED:
         message = "Composer audit verification failed: no remediation was committed"
         if verification_info["recorded"]:
             message += f"; automerge of durable PR #{pr_number} stays blocked until a later run verifies it."
-        elif pr_number:
+        elif verification_info["merge_blocked"]:
             message += (
-                f"; the result could not be recorded on durable PR #{pr_number}, so a head SHA "
-                "verified by an earlier run remains eligible for automerge."
+                f"; the failure could not be recorded on durable PR #{pr_number}, but its pending "
+                "record keeps automerge blocked until a later run verifies it."
             )
         else:
             message += "."
         warnings_list.append(message)
+    elif verification_status == sentinel_verification.STATUS_PASSED and verification_info["merge_blocked"]:
+        warnings_list.append(
+            f"Audit verification passed but was not recorded on durable PR #{pr_number}; "
+            "automerge stays blocked until a later run records it."
+        )
 
     return Outcome(
         resolved=resolved,

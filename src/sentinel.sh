@@ -394,10 +394,15 @@ def write_step_summary(response: Dict[str, Any]) -> None:
     summary_lines.append(build_overview_table(overview_rows))
     summary_lines.append("\n")
 
-    if verification_status == "failed":
+    if pr_status_raw == "verification-blocked":
+        summary_lines.append(
+            "Composer Sentinel stopped before auditing: the previous audit verification on the "
+            "durable pull request could not be withdrawn. Nothing was audited, committed or pushed.\n\n"
+        )
+    elif verification_status == "failed":
         blocked_note = (
             " Automerge stays blocked until a later run verifies the durable pull request."
-            if verification_block.get("recorded")
+            if verification_block.get("recorded") or verification_block.get("merge_blocked")
             else ""
         )
         summary_lines.append(
@@ -1533,7 +1538,7 @@ if render_pr:
         ai_summary=ai_patch_result,
     )
     # Only record a run section when this run changed the durable PR.
-    if pr_section and pr_number_actual and status not in {"unchanged", "rebased", "push-failed"}:
+    if pr_section and pr_number_actual and status not in {"unchanged", "rebased", "push-failed", "verification-blocked"}:
         token_value = resolve_pr_token(git_actor_payload)
         if token_value:
             try:

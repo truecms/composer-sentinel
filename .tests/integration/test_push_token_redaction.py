@@ -235,7 +235,10 @@ FORMS = [
 # GitHub API call with an empty list so no network access is needed.
 _FAKE_GITHUB_SITECUSTOMIZE = """
 import io
+import os
 import urllib.request
+
+_real_urlopen = urllib.request.urlopen
 
 
 class _Resp(io.BytesIO):
@@ -247,10 +250,20 @@ class _Resp(io.BytesIO):
 
 
 def _fake_urlopen(request, *args, **kwargs):
+    url = request.full_url if isinstance(request, urllib.request.Request) else str(request)
+    if not url.startswith("https://api.github.com"):
+        return _real_urlopen(request, *args, **kwargs)
+    # No open pull requests and nothing else to report.
     return _Resp(b"[]")
 
 
 urllib.request.urlopen = _fake_urlopen
+
+# This module shadows the repository's own sitecustomize; run it too.
+_repo_site = os.path.join(os.environ.get("FAKE_REPO_ROOT", ""), "sitecustomize.py")
+if os.path.isfile(_repo_site):
+    import runpy
+    runpy.run_path(_repo_site)
 """
 
 
@@ -313,7 +326,10 @@ def test_forced_push_failure_does_not_leak_token(tmp_path):
         "GITHUB_TOKEN": FAKE_TOKEN,
         "GITHUB_ACTIONS": "true",
         "GITHUB_API_URL": "https://api.github.com",
-        "PYTHONPATH": str(site_dir),
+        # Listing ROOT after the fake keeps the entrypoint from prepending it
+        # (and its sitecustomize) ahead of the fake GitHub API.
+        "PYTHONPATH": f"{site_dir}:{ROOT}",
+        "FAKE_REPO_ROOT": str(ROOT),
         "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
         "FAKE_COMPOSER_LOG": str(log_path),
         "FAKE_COMPOSER_STATE": str(state_path),

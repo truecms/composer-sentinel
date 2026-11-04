@@ -1090,6 +1090,21 @@ else:
             }
         )
 
+# A Sentinel run may have withdrawn the verification while checks were
+# evaluated (the head SHA stays the same), so re-read the PR just before
+# merging and apply the head, base and verification gates again.
+try:
+    latest = api.get_pull(int(pr_number))
+except GitHubError as exc:
+    log("warning", f"Failed to re-read pull request before merging: {exc}")
+    finalize({"result": "skipped", "reason": "Failed to re-read pull request before merging.", "number": pr_number})
+if head_changed(latest):
+    finalize({"result": "skipped", "reason": "Pull request head changed during evaluation.", "number": pr_number})
+latest_problem = base_problem(latest) or verification_refusal(latest.get("body"), head_sha)
+if latest_problem:
+    log("warning", f"Refusing to merge PR #{pr_number}: {latest_problem}")
+    finalize({"result": "blocked", "reason": latest_problem, "number": pr_number})
+
 group("Merge Attempt")
 try:
     merge_response = api.merge_pull(int(pr_number), merge_method, sha=head_sha)
