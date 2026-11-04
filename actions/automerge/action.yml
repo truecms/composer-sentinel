@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "merge"
   required-checks:
-    description: "Comma-separated list of required status checks. When empty, every status and check run on the PR head commit must succeed."
+    description: "Comma-separated list of required checks, each evaluated live on the PR head commit as a check run or commit status (failed, pending or missing blocks the merge). When empty, every status and check run on the PR head commit must succeed."
     required: false
     default: ""
   sentinel-actor:

@@ -38,6 +38,23 @@ class _Response(io.BytesIO):
         return [("Content-Type", "application/json")]
 
 
+def _body_write_fault(state):
+    """``body_write_fault`` ("reject" or "ignore") once ``body_writes_allowed`` are used.
+
+    ``body_write_plan`` instead lists the outcome of each next write in order
+    (``None`` applies it); writes after the plan is used up are applied.
+    """
+    if "body_write_plan" in state:
+        plan = state["body_write_plan"]
+        return plan.pop(0) if plan else None
+    fault = state.get("body_write_fault")
+    allowed = state.get("body_writes_allowed", 0)
+    if fault and allowed > 0:
+        state["body_writes_allowed"] = allowed - 1
+        return None
+    return fault
+
+
 def _handle(method, path, query, body):
     with open(_state_path, encoding="utf-8") as fh:
         state = json.load(fh)
@@ -68,9 +85,15 @@ def _handle(method, path, query, body):
         if pr is None:
             status, payload = 404, {"message": "Not Found"}
         else:
-            if method == "PATCH":
-                pr.update({k: v for k, v in body.items() if k in {"title", "body", "state"}})
-            payload = pr
+            fault = _body_write_fault(state) if method == "PATCH" and "body" in body else None
+            if fault == "reject":
+                status, payload = 422, {"message": "Validation Failed"}
+            else:
+                if method == "PATCH":
+                    # "ignore": GitHub answers 200 but leaves the body unchanged.
+                    fields = {"title", "state"} if fault == "ignore" else {"title", "body", "state"}
+                    pr.update({k: v for k, v in body.items() if k in fields})
+                payload = pr
     elif commit:
         out = subprocess.run(
             ["git", "log", "-1", "--format=%an%x00%ae%x00%cn%x00%ce%x00%B", commit.group(1)],
@@ -448,10 +471,10 @@ def test_failed_pr_lookup_keeps_existing_branch(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert "Failed to query existing durable PRs" in result.stderr
-    # The branch was reused, not rebuilt: the earlier commit is still there.
-    _git(h.remote, "merge-base", "--is-ancestor", old_tip, BRANCH)
-    subjects = _git(h.remote, "log", "--format=%s", "main.." + BRANCH).splitlines()
-    assert subjects == [SENTINEL_SUBJECT, SENTINEL_SUBJECT]
+    # An open PR's verification record cannot be withdrawn without its number,
+    # so the run stops before auditing and leaves the branch untouched (#67).
+    assert _payload(result.stdout)["pr"]["status"] == "verification-blocked"
+    assert _git(h.remote, "rev-parse", BRANCH) == old_tip
     assert len(h.posts()) == 1
 
 
