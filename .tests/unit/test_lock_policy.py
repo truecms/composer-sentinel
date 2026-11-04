@@ -73,3 +73,56 @@ def test_load_locked_packages(tmp_path):
     assert dev_only_packages(lock) == ["vendor/dev"]
     lock.write_text("{not json")
     assert load_locked_packages(lock) is None
+
+
+# --- malformed-lock audit guard ------------------------------------------------------
+from lock_policy import read_locked_packages  # noqa: E402
+
+VALID_ENTRY = {"name": "vendor/app", "version": "1.0.0"}
+
+
+def test_read_locked_packages_accepts_valid_minimal_locks(tmp_path):
+    lock = tmp_path / "composer.lock"
+    assert read_locked_packages(lock) == ({}, ""), "a missing lockfile is empty, not malformed"
+    for data in (
+        {"packages": []},
+        {"packages": [], "packages-dev": []},
+        {"packages": [{**VALID_ENTRY, "source": None, "dist": {"reference": None}}]},
+    ):
+        lock.write_text(json.dumps(data))
+        packages, problem = read_locked_packages(lock)
+        assert packages is not None and problem == "", data
+    lock.write_text(json.dumps({"packages": [], "packages-dev": [{"name": "vendor/dev", "version": "2.0.0"}]}))
+    assert read_locked_packages(lock)[0] == {"vendor/dev": pkg("2.0.0", dev=True)}
+
+
+def test_read_locked_packages_rejects_structures_it_cannot_inspect(tmp_path):
+    lock = tmp_path / "composer.lock"
+    cases = [
+        ("{not json", "cannot be read as JSON"),
+        ("[]", "not a JSON object"),
+        ("{}", "'packages' is missing or not a list"),
+        ('{"packages": {}}', "'packages' is missing or not a list"),
+        ('{"packages": null}', "'packages' is missing or not a list"),
+        ('{"packages": 0}', "'packages' is missing or not a list"),
+        ('{"packages": [], "packages-dev": {}}', "'packages-dev' is missing or not a list"),
+        ('{"packages": [], "packages-dev": null}', "'packages-dev' is missing or not a list"),
+        ('{"packages": [{}]}', "missing or empty 'name'"),
+        ('{"packages": ["vendor/app"]}', "not an object"),
+        ('{"packages": [{"name": "", "version": "1.0.0"}]}', "missing or empty 'name'"),
+        ('{"packages": [{"name": ["x"], "version": "1.0.0"}]}', "missing or empty 'name'"),
+        ('{"packages": [{"name": "vendor/app"}]}', "non-string 'version'"),
+        ('{"packages": [{"name": "vendor/app", "version": " "}]}', "non-string 'version'"),
+        ('{"packages": [{"name": "vendor/app", "version": 1}]}', "non-string 'version'"),
+        ('{"packages": [{"name": "vendor/app", "version": "1.0.0", "dist": []}]}', "invalid 'dist'"),
+        ('{"packages": [{"name": "vendor/app", "version": "1.0.0", "source": {"reference": 5}}]}', "invalid 'source'"),
+        ('{"packages": [], "packages-dev": [{"name": "vendor/dev"}]}', "'packages-dev'"),
+        (json.dumps({"packages": [VALID_ENTRY], "packages-dev": [{**VALID_ENTRY, "name": "Vendor/App"}]}),
+         "listed more than once"),
+    ]
+    for raw, message in cases:
+        lock.write_text(raw)
+        packages, problem = read_locked_packages(lock)
+        assert packages is None, raw
+        assert message in problem, (raw, problem)
+        assert load_locked_packages(lock) is None, raw

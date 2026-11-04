@@ -213,14 +213,18 @@ def load_lock_versions(lock_path: Path) -> Dict[str, str]:
         return versions
     try:
         data = json.loads(lock_path.read_text(encoding="utf-8"))
-        for section in ("packages", "packages-dev"):
-            for pkg in data.get(section, []) or []:
-                name = pkg.get("name")
-                version = (pkg.get("version") or "").lstrip("v")
-                if name:
-                    versions[name] = version
     except json.JSONDecodeError as exc:
         warning(f"Failed to parse composer.lock: {exc}")
+        return versions
+    # Best-effort mapping for reporting only; malformed lock data is rejected
+    # by the audit verification (lock_policy.read_locked_packages).
+    sections = [data.get(s) for s in ("packages", "packages-dev")] if isinstance(data, dict) else []
+    for entries in sections:
+        for pkg in entries if isinstance(entries, list) else []:
+            name = pkg.get("name") if isinstance(pkg, dict) else None
+            version = pkg.get("version") if isinstance(pkg, dict) else None
+            if isinstance(name, str) and name:
+                versions[name] = (version if isinstance(version, str) else "").lstrip("v")
     return versions
 
 
@@ -1696,16 +1700,29 @@ def perform_run() -> Outcome:
         """
         if not composer_json.exists():
             return {}
-        locked = lock_policy.load_locked_packages(composer_lock) if composer_lock.exists() else None
-        if locked is not None and not any(policy_include_dev or not e.dev for e in locked.values()):
+
+        def failed(reason: str) -> None:
+            message = f"{phase} audit failed: {reason}"
+            warning(message)
+            verification_errors.append(message)
+
+        # A missing or malformed lock is a failed verification, never an
+        # "empty" lock: only a lock whose package lists could be inspected
+        # may skip the Composer audit below.
+        if not composer_lock.exists():
+            failed("composer.lock not found")
+            return None
+        locked, lock_problem = lock_policy.read_locked_packages(composer_lock)
+        if locked is None:
+            failed(f"composer.lock {lock_problem}")
+            return None
+        if not any(policy_include_dev or not e.dev for e in locked.values()):
             # Composer prints no JSON for an empty lock; there is nothing to audit.
             if phase == "Initial":
                 warning("composer.lock lists no packages to audit; ensure composer.lock is complete and committed")
             return {}
         if not composer_path:
-            message = f"{phase} audit failed: Composer executable not available"
-            warning(message)
-            verification_errors.append(message)
+            failed("Composer executable not available")
             return None
         # Audit composer.lock directly. Remediation runs with --no-install, so
         # vendor/ (if present at all) never reflects the updated lockfile; one
@@ -1728,9 +1745,7 @@ def perform_run() -> Outcome:
         )
         result = evaluate_audit(proc.returncode, proc.stdout or "", proc.stderr or "")
         if not result.ok:
-            message = f"{phase} audit failed: {result.error}"
-            warning(message)
-            verification_errors.append(message)
+            failed(result.error)
             return None
         if policy_abandoned_mode != "ignore":
             abandoned_packages.update(result.abandoned)
