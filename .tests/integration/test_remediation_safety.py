@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -151,16 +152,19 @@ DEFAULT_LOCK = _lock(
 
 
 class Run:
-    def __init__(self, tmp_path: Path, policy: str, cfg: dict, lock: str = DEFAULT_LOCK):
+    def __init__(self, tmp_path: Path, policy: str, cfg: dict, lock: Optional[str] = DEFAULT_LOCK):
         self.tmp = tmp_path
         self.workspace = tmp_path / "workspace"
         self.workspace.mkdir()
         (self.workspace / ".github").mkdir()
         (self.workspace / ".github" / "composer-sentinel-settings.yml").write_text(BASE_POLICY + policy)
         (self.workspace / "composer.json").write_text(COMPOSER_JSON)
-        (self.workspace / "composer.lock").write_text(lock)
+        if lock is not None:
+            (self.workspace / "composer.lock").write_text(lock)
         self.original = {
-            name: (self.workspace / name).read_bytes() for name in ("composer.json", "composer.lock")
+            name: (self.workspace / name).read_bytes()
+            for name in ("composer.json", "composer.lock")
+            if (self.workspace / name).exists()
         }
         self._git("init", "-b", "main")
         self._git("config", "user.name", "Test User")
@@ -452,4 +456,71 @@ def test_clean_audit_with_abandoned_bit_passes_without_findings(tmp_path):
 
     assert payload["verification"]["status"] == "passed"
     assert payload["summary"]["resolved"] == []
+    assert payload["summary"]["unresolved"] == []
+
+
+# --- malformed-lock audit guard ------------------------------------------------------
+MALFORMED_LOCKS = {
+    "missing-file": None,
+    "not-json": "{not json",
+    "not-an-object": "[]",
+    "no-packages-section": "{}",
+    "packages-empty-object": '{"packages": {}}',
+    "packages-null": '{"packages": null}',
+    "packages-false": '{"packages": false}',
+    "packages-dev-empty-object": '{"packages": [], "packages-dev": {}}',
+    "packages-dev-null": '{"packages": [], "packages-dev": null}',
+    "empty-entry": '{"packages": [{}]}',
+    "non-object-entry": '{"packages": ["vendor/app"]}',
+    "empty-name": '{"packages": [{"name": " ", "version": "1.0.0"}]}',
+    "non-string-name": '{"packages": [{"name": 7, "version": "1.0.0"}]}',
+    "missing-version": '{"packages": [{"name": "vendor/app"}]}',
+    "non-string-version": '{"packages": [{"name": "vendor/app", "version": 1}]}',
+    "bad-dev-entry": '{"packages": [], "packages-dev": [{"name": "vendor/devtool"}]}',
+    "duplicate-package": (
+        '{"packages": [{"name": "vendor/app", "version": "1.0.0"}],'
+        ' "packages-dev": [{"name": "Vendor/App", "version": "1.0.0"}]}'
+    ),
+    "bad-source": '{"packages": [{"name": "vendor/app", "version": "1.0.0", "source": "git"}]}',
+}
+
+
+@pytest.mark.parametrize("lock", list(MALFORMED_LOCKS.values()), ids=list(MALFORMED_LOCKS))
+def test_malformed_lock_fails_verification_without_auditing(tmp_path, lock):
+    run = Run(tmp_path, "", APP_ADVISORY, lock=lock)
+    payload = run.payload
+
+    verification = payload["verification"]
+    assert verification["status"] == "failed"
+    assert verification["errors"][0].startswith("Initial audit failed: composer.lock")
+    assert run.calls("audit") == [], "invalid lock data is rejected before Composer runs"
+    assert run.calls("update") == [] and run.calls("require") == []
+    assert payload["pr"]["status"] == "verification-failed"
+    assert payload["summary"]["resolved"] == []
+    assert run.files_unchanged()
+    assert run.sentinel_commits() == []
+    summary = run.summary_path.read_text()
+    assert "| Audit verification | Failed" in summary
+    assert "did not detect any security advisories" not in summary
+
+
+@pytest.mark.parametrize(
+    ("policy", "lock"),
+    [
+        ("", '{"packages": []}'),
+        ("", '{"packages": [], "packages-dev": []}'),
+        ("", '{"packages": [], "packages-dev": [{"name": "vendor/devtool", "version": "3.0.0"}]}'),
+        (
+            "",
+            '{"packages": [{"name": "vendor/app", "version": "1.0.0", "source": null,'
+            ' "dist": {"reference": null}}], "packages-dev": []}',
+        ),
+    ],
+    ids=["packages-only", "both-empty", "dev-only-without-include-dev", "null-source-and-reference"],
+)
+def test_valid_minimal_locks_still_verify(tmp_path, policy, lock):
+    run = Run(tmp_path, policy, {"fixed": {}, "advisories": {}}, lock=lock)
+    payload = run.payload
+
+    assert payload["verification"]["status"] == "passed"
     assert payload["summary"]["unresolved"] == []

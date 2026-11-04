@@ -40,41 +40,77 @@ class LockedPackage:
     dev: bool
 
 
-def load_locked_packages(lock_path: Path) -> Optional[Dict[str, LockedPackage]]:
-    """Return ``{name: LockedPackage}`` for composer.lock, or None if unreadable.
+def _entry_problem(entry: object) -> Optional[str]:
+    if not isinstance(entry, dict):
+        return "an entry is not an object"
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return "an entry has a missing or empty 'name'"
+    version = entry.get("version")
+    if not isinstance(version, str) or not version.strip():
+        return f"'{name.strip()}' has a missing or non-string 'version'"
+    for key in ("source", "dist"):
+        origin = entry.get(key)
+        if origin is None:
+            continue
+        if not isinstance(origin, dict) or not isinstance(origin.get("reference"), (str, type(None))):
+            return f"'{name.strip()}' has an invalid '{key}'"
+    return None
 
-    A missing lockfile is an empty mapping; an unreadable or malformed one is
-    ``None`` so callers can refuse to accept a change they cannot inspect.
+
+def read_locked_packages(lock_path: Path) -> Tuple[Optional[Dict[str, LockedPackage]], str]:
+    """Return ``({name: LockedPackage}, "")`` for composer.lock, or ``(None, problem)``.
+
+    A missing lockfile is an empty mapping. The lock must be a JSON object
+    whose ``packages`` section is a list (``packages-dev`` may be absent, but
+    when present it must be a list too); every entry must be an object with a
+    non-empty ``name``, a non-empty string ``version`` and, when present,
+    ``source``/``dist`` objects. Anything else - including a package listed
+    twice - is reported instead of being skipped, so callers never mistake a
+    lockfile they cannot inspect for an empty one.
     """
     if not lock_path.exists():
-        return {}
+        return {}, ""
     try:
         data = json.loads(lock_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError) as exc:
+        return None, f"cannot be read as JSON ({exc})"
     if not isinstance(data, dict):
-        return None
+        return None, "is not a JSON object"
     packages: Dict[str, LockedPackage] = {}
     for section in ("packages", "packages-dev"):
-        entries = data.get(section) or []
+        if section == "packages-dev" and section not in data:
+            continue
+        entries = data.get(section)
         if not isinstance(entries, list):
-            return None
+            return None, f"'{section}' is missing or not a list"
         for entry in entries:
-            if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
-                continue
-            source = entry.get("source")
-            dist = entry.get("dist")
+            problem = _entry_problem(entry)
+            if problem:
+                return None, f"'{section}': {problem}"
+            name = entry["name"].strip().lower()
+            if name in packages:
+                return None, f"'{name}' is listed more than once"
             reference = ""
-            for origin in (source, dist):
+            for origin in (entry.get("source"), entry.get("dist")):
                 if isinstance(origin, dict) and origin.get("reference"):
-                    reference = str(origin["reference"])
+                    reference = origin["reference"]
                     break
-            packages[entry["name"].strip().lower()] = LockedPackage(
-                version=str(entry.get("version") or "").strip(),
+            packages[name] = LockedPackage(
+                version=entry["version"].strip(),
                 reference=reference,
                 dev=section == "packages-dev",
             )
-    return packages
+    return packages, ""
+
+
+def load_locked_packages(lock_path: Path) -> Optional[Dict[str, LockedPackage]]:
+    """Return ``{name: LockedPackage}`` for composer.lock, or None if it is malformed.
+
+    See ``read_locked_packages`` for what counts as malformed; callers refuse
+    to accept a change they cannot inspect.
+    """
+    return read_locked_packages(lock_path)[0]
 
 
 def dev_only_packages(lock_path: Path) -> List[str]:
@@ -165,4 +201,5 @@ __all__ = [
     "dev_only_packages",
     "load_locked_packages",
     "lock_violations",
+    "read_locked_packages",
 ]
