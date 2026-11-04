@@ -66,7 +66,8 @@ Create `.github/composer-sentinel-settings.yml` in each consumer repository. Key
 mode:
   strategy: require           # require: may raise composer.json constraints via `composer require` when
                               #   `composer update` cannot fix an advisory; update: composer.lock only
-  max_bump: patch             # max allowed bump (patch/minor/major)
+  max_bump: patch             # patch | minor | major: largest version change allowed for every package
+                              #   composer.lock changes, including shared dependencies (see Remediation safety)
   include_dev: false          # whether to include require-dev packages
   min_severity: high          # low | medium | high | critical | unknown; packages whose highest advisory is lower are skipped
                               #   and listed under Policy Exclusions (unknown-severity advisories are always kept)
@@ -111,9 +112,14 @@ merge_policy:
   #   - the PR author is the Sentinel actor (sentinel_actor below, the
   #     `sentinel-actor` input, or by default the user the token authenticates as);
   #   - only composer.json and composer.lock are changed;
-  #   - CI is green: with no `required-checks` input, the combined status and every
-  #     check run on the head commit must succeed (pending counts as not ready);
-  #     a head commit with no statuses and no check runs at all is merged.
+  #   - the PR targets `pr.base`: a retarget that fails or does not take effect stops the merge;
+  #   - the latest Sentinel run recorded a passed audit verification for the exact head
+  #     commit (see Remediation safety);
+  #   - CI is green on that head commit: each `required-checks` entry must be a successful
+  #     check run or commit status (failed, pending or missing stops the merge); with no
+  #     `required-checks` input, the combined status and every check run must succeed
+  #     (pending counts as not ready) and a head commit with no statuses and no check
+  #     runs at all is merged. The merge is bound to the evaluated head SHA.
   # Branch protection still applies; do not give the token bypass permissions.
   # sentinel_actor: security-bot
 
@@ -140,6 +146,11 @@ Every entrypoint validates the policy before doing any work. The mode comes from
 - `error`: the same problems are emitted as `::error::` annotations and the run stops with exit code 78 before touching the repository.
 
 Keys removed in this release (`self_update`, `sync`, `runtime.php.extensions`, `mode.strategy: lock-only`) are reported as validation problems and otherwise ignored; `lock-only` behaves like the default `require` strategy.
+
+### Remediation safety
+- **`mode.max_bump` covers the whole lockfile.** After every `composer update` and `composer require`, Sentinel compares `composer.lock` with its previous state. Each changed package, including shared dependencies moved by `--with-all-dependencies`, must stay within the limit: `patch` allows changes within the same `major.minor` line, `minor` within the same major version, `major` anything. Downgrades are classified like upgrades. Added or removed packages need `minor` or `major`; branch versions (`dev-*`) and a version whose source reference moved need `major`. A violating result is reverted byte for byte and retried once without `--with-all-dependencies`; if that still violates the policy (or `filters.exclude_packages`), the files are restored and the advisories are listed under Policy Exclusions with the rejected changes. One violating package rejects the whole batch update for that run. The check applies equally to the section-aware `composer require` fallback: a `require-dev` root (with `mode.include_dev: true`) stays in `require-dev`, and a transitive finding is still fixed through its nearest root parent rather than a new root dependency.
+- **Audit verification.** A run only counts an advisory as fixed when both `composer audit` calls succeed. Exit codes 0–3 (the vulnerable/abandoned bitmask) are accepted with valid JSON, and a lock that lists no packages to audit is clean without calling Composer. A missing, unreadable or malformed `composer.lock` (no `packages` list, a `packages-dev` section that is not a list, or an entry without a non-empty `name` and string `version`) is a verification failure without calling Composer, never an empty lock; any other exit code (including timeouts and transport errors), empty or malformed JSON, an unexpected structure, or a vulnerable exit code without advisories is a verification failure. Sentinel then discards its lockfile changes, commits and pushes nothing (not even a rebase), reports every known advisory as unresolved, and sets `verification.status: failed` (with `verification.errors`) in the JSON output and the job summary. The run still exits 0 with warnings.
+- **Verification record.** The result is written to the durable PR body as a hidden `composer-sentinel-verification` marker bound to the head SHA that was audited. Automerge refuses a PR whose marker is missing, duplicated, not `passed`, or for a different head. Before auditing, a run that finds an open durable PR replaces its marker with a `pending` record and reads the PR back to confirm it; if that cannot be confirmed (or GitHub cannot say whether a durable PR is open), the run stops with `pr.status: verification-blocked` before any audit, Composer update or push, and the existing record is left as it was. The final `passed` or `failed` record is confirmed the same way, so a run whose result cannot be published leaves the PR `pending` and blocked until a later run records a verification. Automerge re-reads the PR immediately before merging, so a record withdrawn while checks were evaluated also stops the merge. After upgrading, an open durable PR is therefore only merged after the next Sentinel run records its verification.
 
 ## Using Sentinel in Another Repository (Target Repository)
 1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).
