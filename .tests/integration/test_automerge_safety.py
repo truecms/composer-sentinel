@@ -57,6 +57,8 @@ class FakeGitHub:
         self.retarget_applies = True
         # Head SHA reported after the Nth GET of a single pull (None: never moves).
         self.head_moves_after_gets = None
+        # (N, body): body reported after the Nth GET of a single pull.
+        self.body_after_gets = None
         self.pull_gets = 0
 
 
@@ -101,6 +103,8 @@ def make_handler(state: FakeGitHub):
                     if pull["number"] == number:
                         if state.head_moves_after_gets is not None and state.pull_gets > state.head_moves_after_gets:
                             pull["head"]["sha"] = "d" * 40
+                        if state.body_after_gets and state.pull_gets > state.body_after_gets[0]:
+                            pull["body"] = state.body_after_gets[1]
                         return self._send(200, pull)
                 return self._send(404, {"message": "Not Found"})
             if path == f"{prefix}/commits/{HEAD_SHA}/status":
@@ -462,4 +466,17 @@ def test_force_merge_still_requires_verification(run_generated):
     state = FakeGitHub([make_pull(body=verified_body(status="failed"))])
     payload, _ = run_generated(state, policy="  force: true\n")
     assert payload["result"] == "blocked"
+    assert state.merge_calls == []
+
+
+def test_verification_withdrawn_during_checks_is_not_merged(run_generated):
+    # The same head stays open, but a new Sentinel run replaces the passed
+    # record with a pending one after every earlier read of the pull.
+    baseline = FakeGitHub([make_pull()])
+    assert run_generated(baseline)[0]["result"] == "merged"
+    state = FakeGitHub([make_pull()])
+    state.body_after_gets = (baseline.pull_gets - 1, verified_body(status="pending"))
+    payload, _ = run_generated(state)
+    assert payload["result"] == "blocked"
+    assert "did not pass (status 'pending')" in payload["reason"]
     assert state.merge_calls == []
