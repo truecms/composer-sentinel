@@ -142,15 +142,13 @@ Every entrypoint validates the policy before doing any work. The mode comes from
 Keys removed in this release (`self_update`, `sync`, `runtime.php.extensions`, `mode.strategy: lock-only`) are reported as validation problems and otherwise ignored; `lock-only` behaves like the default `require` strategy.
 
 ## Using Sentinel in Another Repository (Target Repository)
-1. **Expose this private action** – in `Settings → Actions → General` of `truecms/composer-sentinel`, allow the action to be used by selected repositories (or the entire organization).
+1. **Choose a release** – use a tested release of the public `truecms/composer-sentinel` action.
 2. **Pin to a commit SHA (recommended)** – reference a release by its full commit SHA with the version in a trailing comment. A SHA is immutable, so a later push or a moved tag cannot change the code that runs with your write-capable token. Dependabot and Renovate understand this format and propose upgrades:
    ```yaml
    # Recommended: immutable commit SHA of a release tag
    uses: truecms/composer-sentinel/actions/sentinel@<40-char-commit-sha> # v1.2.3
    # Convenience only: the moving major tag, which follows every tested release on its `<major>.x` branch
    uses: truecms/composer-sentinel/actions/sentinel@v1
-   # Testing a branch
-   uses: truecms/composer-sentinel/actions/sentinel@001-implement-composer-sentinel
    ```
    Resolve the SHA for a release with `gh api repos/truecms/composer-sentinel/commits/v1.2.3 --jq .sha`. The same applies to the `ref:` input when checking the action out with `actions/checkout`, and to third-party actions such as `actions/checkout` itself.
 3. **Create workflows in the consumer repo**:
@@ -313,7 +311,7 @@ Sentinel can hand Composer patch failures to the AI patch recovery helper. Provi
     composer-sentinel /entrypoint.sh sentinel fixtures/patch-failure/settings.yml false
   tail -n 20 "$TEMP_DIR/sentinel-ai-log.jsonl"
   ```
-- The JSONL schema matches `specs/003-i-need-to/contracts/ai-investigation-log.schema.json`; use `jq` or `python -m json.tool` to pretty-print individual entries when debugging.
+- Use `jq` or `python -m json.tool` to pretty-print individual JSONL log entries when debugging.
 
 ### Failure fallback behaviour
 - Sentinel attempts one AI-assisted retry. If the helper exhausts retries, proposes an unsafe major upgrade, or lacks an API key, Sentinel exits zero and flags the session as **Manual Follow-up Needed** or **Skipped (No API Key)** in the GitHub summary and durable PR.
@@ -399,8 +397,5 @@ git:
 - **Multiline-safe GITHUB_OUTPUT** — output writes use heredoc delimiters to prevent value injection across output boundaries.
 
 ## Contributing
-- Follow the project’s constitution and task checklist in `specs/001-implement-composer-sentinel/tasks.md`.
 - Keep schema, documentation, and behaviour changes in the same pull request.
 - Ensure `composer update` operations remain security-only and respect policy exclusions.
-
-For deeper design context, review `docs/composer-sentinel-spec-v3.md` and the feature-specific artifacts under `specs/001-implement-composer-sentinel/`.

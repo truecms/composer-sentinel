@@ -25,3 +25,10 @@ smoke-nogit/
 coverage.xml
 .mypy_cache/
 .ruff_cache/
+
+# Local planning and agent tooling
+.codex/
+.specify/
+specs/
+docs/
+.vscode/
