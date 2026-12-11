@@ -4,7 +4,10 @@ This document tracks notable changes to Composer Sentinel. Add new entries to th
 
 ## [Unreleased]
 ### Changed
-- Each release now publishes a prebuilt `ghcr.io/truecms/composer-sentinel` image via the new `publish-image.yml` workflow. Actions still build the Dockerfile per run: the repository is private, and Docker action images are pulled without credentials, so switching `action.yml` to the image requires a public package first.
+- Removed internal planning artifacts and prompt files from repository history, and updated public setup guidance.
+
+### Changed
+- Each release now publishes a prebuilt `ghcr.io/truecms/composer-sentinel` image via the new `publish-image.yml` workflow. Actions still build the Dockerfile per run: Docker action images are pulled before workflow steps can authenticate, so switching `action.yml` to the prebuilt image requires a public package.
 - `composer update` and `composer require` run with `--no-install`; `composer audit --locked` runs once per phase.
 - All subprocess calls have per-command timeouts (configurable via `SENTINEL_TIMEOUT_*`).
 - Automerge reads required checks from paginated `GET /commits/{sha}/check-runs` instead of one request per check suite.
