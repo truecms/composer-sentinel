@@ -15,10 +15,9 @@ from urllib.parse import urlparse
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_ROOT.parent.parent
-SPEC_ROOT = REPO_ROOT / "specs" / "003-i-need-to"
 
 LOG_FILENAME = "sentinel-ai-log.jsonl"
-LOG_SCHEMA_PATH = SPEC_ROOT / "contracts" / "ai-investigation-log.schema.json"
+LOG_SCHEMA_PATH = REPO_ROOT / "schemas" / "ai-investigation-log.schema.json"
 
 _SCHEMA_VALIDATOR: Draft7Validator | None = None
 

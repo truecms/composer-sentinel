@@ -311,7 +311,7 @@ Sentinel can hand Composer patch failures to the AI patch recovery helper. Provi
     composer-sentinel /entrypoint.sh sentinel fixtures/patch-failure/settings.yml false
   tail -n 20 "$TEMP_DIR/sentinel-ai-log.jsonl"
   ```
-- Use `jq` or `python -m json.tool` to pretty-print individual JSONL log entries when debugging.
+- The log schema is in `schemas/ai-investigation-log.schema.json`; use `jq` or `python -m json.tool` to pretty-print individual JSONL entries when debugging.
 
 ### Failure fallback behaviour
 - Sentinel attempts one AI-assisted retry. If the helper exhausts retries, proposes an unsafe major upgrade, or lacks an API key, Sentinel exits zero and flags the session as **Manual Follow-up Needed** or **Skipped (No API Key)** in the GitHub summary and durable PR.
